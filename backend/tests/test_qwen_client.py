@@ -15,7 +15,7 @@ FAKE_URL = "https://private-qwen.example.internal"
 FAKE_KEY = "sk-super-secret-do-not-leak-987654"
 
 
-def _settings(stream: bool = False) -> Settings:
+def _settings(stream: bool = False, json_mode: bool = True) -> Settings:
     return Settings(
         model_provider="qwen",
         qwen_base_url=FAKE_URL,
@@ -23,6 +23,7 @@ def _settings(stream: bool = False) -> Settings:
         qwen_model="qwen2.5:1.5b",
         qwen_timeout_sec=5.0,
         qwen_stream=stream,
+        qwen_json_mode=json_mode,
     )
 
 
@@ -46,6 +47,7 @@ def test_qwen_non_stream_success_and_tps(monkeypatch: pytest.MonkeyPatch) -> Non
         body = json.loads(request.content.decode("utf-8"))
         assert body["stream"] is False
         assert body["model"] == "qwen2.5:1.5b"
+        assert body["response_format"] == {"type": "json_object"}
         return httpx.Response(
             200,
             json={
@@ -169,3 +171,18 @@ def test_qwen_upstream_error_does_not_leak_secrets(
     assert FAKE_KEY not in msg
     assert "upstream error at" not in msg
     assert str(status_code) in msg
+
+
+def test_qwen_json_mode_disabled_omits_response_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        assert "response_format" not in body
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"reason":"ok","decision":"ask","actions":[]}'}}]},
+        )
+
+    monkeypatch.setattr(httpx, "Client", _mock_client_factory(handler))
+    client = QwenAPIClient(_settings(stream=False, json_mode=False))
+    res = client.generate(messages=[{"role": "user", "content": "hi"}], context={}, ticket={})
+    assert res.error_code is None

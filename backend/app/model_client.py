@@ -66,6 +66,7 @@ class QwenAPIClient(ModelClient):
         self._model = settings.qwen_model
         self._timeout = settings.qwen_timeout_sec
         self._stream = settings.qwen_stream
+        self._json_mode = settings.qwen_json_mode
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
         self._cached_version = f"{self._model} (qwen-api)"
@@ -130,6 +131,8 @@ class QwenAPIClient(ModelClient):
             "max_tokens": self._max_tokens,
             "stream": self._stream,
         }
+        if self._json_mode:
+            payload["response_format"] = {"type": "json_object"}
         url = f"{self._base_url}/v1/chat/completions"
         t0 = time.perf_counter()
 

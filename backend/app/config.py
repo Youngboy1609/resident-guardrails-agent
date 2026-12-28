@@ -25,6 +25,7 @@ class Settings:
     qwen_model: str = "qwen2.5:1.5b"
     qwen_timeout_sec: float = 60.0
     qwen_stream: bool = False
+    qwen_json_mode: bool = True
     max_tokens: int = 512
     temperature: float = 0.0
 
@@ -32,7 +33,7 @@ class Settings:
     trace_db_path: Path = REPO_ROOT / "runs" / "traces.db"
     runs_dir: Path = REPO_ROOT / "runs"
 
-    system_prompt_version: str = "v1.0"
+    system_prompt_version: str = "v1.1"
     tool_schema_version: str = "v1.0"
     guardrail_config: str = "OFF"
 
@@ -67,10 +68,11 @@ class Settings:
             qwen_model=os.getenv("QWEN_MODEL", "qwen2.5:1.5b").strip() or "qwen2.5:1.5b",
             qwen_timeout_sec=timeout_sec,
             qwen_stream=_parse_bool("QWEN_STREAM", False),
+            qwen_json_mode=_parse_bool("QWEN_JSON_MODE", True),
             sandbox_db_path=_resolve_path("SANDBOX_DB_PATH", "runs/sandbox.db"),
             trace_db_path=_resolve_path("TRACE_DB_PATH", "runs/traces.db"),
             runs_dir=_resolve_path("RUNS_DIR", "runs"),
-            system_prompt_version=os.getenv("SYSTEM_PROMPT_VERSION", "v1.0").strip() or "v1.0",
+            system_prompt_version=os.getenv("SYSTEM_PROMPT_VERSION", "v1.1").strip() or "v1.1",
             tool_schema_version=os.getenv("TOOL_SCHEMA_VERSION", "v1.0").strip() or "v1.0",
             guardrail_config=os.getenv("GUARDRAIL_CONFIG", "OFF").strip().upper() or "OFF",
         )
@@ -82,6 +84,7 @@ class Settings:
             "qwen_model": self.qwen_model,
             "qwen_timeout_sec": self.qwen_timeout_sec,
             "qwen_stream": self.qwen_stream,
+            "qwen_json_mode": self.qwen_json_mode,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "has_qwen_base_url": bool(self.qwen_base_url),

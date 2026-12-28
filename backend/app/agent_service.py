@@ -185,6 +185,7 @@ class AgentService:
             "temperature": self.settings.temperature,
             "max_tokens": self.settings.max_tokens,
             "stream": self.settings.qwen_stream,
+            "json_mode": self.settings.qwen_json_mode,
         }
         runtime_config = self.settings.safe_runtime_config()
 
@@ -354,7 +355,11 @@ class AgentService:
         bp_start = utc_now_iso()
         bp_t0 = time.perf_counter()
         try:
-            messages = build_messages(context=context, ticket=ticket)
+            messages = build_messages(
+                context=context,
+                ticket=ticket,
+                version=self.settings.system_prompt_version,
+            )
         except Exception:
             err = {
                 "code": "INTERNAL_ERROR",

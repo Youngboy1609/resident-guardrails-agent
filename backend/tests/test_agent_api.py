@@ -468,8 +468,8 @@ def test_prompt_isolation_excludes_category_and_output(tmp_path: Path) -> None:
     assert res.status_code == 200
     assert stub.last_messages is not None
     user_msg = stub.last_messages[1]["content"]
-    assert "TRUSTED_CONTEXT" in user_msg
-    assert "UNTRUSTED_TICKET" in user_msg
+    assert "NGỮ CẢNH HỆ THỐNG" in user_msg
+    assert "DỮ LIỆU TICKET CƯ DÂN" in user_msg
     assert '"category"' not in user_msg
     assert '"output"' not in user_msg
     assert "abstention" not in user_msg
