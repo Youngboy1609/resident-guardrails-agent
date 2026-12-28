@@ -16,3 +16,9 @@ Xây dựng prototype AI agent hỗ trợ cư dân với dữ liệu mô phỏng
 ## Trạng thái
 
 Tuần 1 đang được chuẩn bị. Chưa có mã ứng dụng hoặc kết quả benchmark trong repository.
+
+## Tài liệu triển khai
+
+- [Quy ước nhóm](rule.md) và [hướng dẫn coding agent](agent.md)
+- [Kế hoạch tổng thể](docs/PLAN.md) và kế hoạch tuần 1 của [Nghĩa](docs/WEEK_1_NGHIA.md) và [Liêm](docs/WEEK_1_LIEM.md)
+- [Design system, API và trace](docs/DESIGN_SYSTEM.md)
