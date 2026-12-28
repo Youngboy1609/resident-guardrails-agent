@@ -1,26 +1,24 @@
 # Tuần 1 — Nguyễn Thanh Liêm
 
-[Đề xuất trình mentor](ke-hoach-chi-tiet-tuan-1.pdf) · [Thiết kế dùng chung](DESIGN_SYSTEM.md) · [Kế hoạch phối hợp](WEEK_1_NGHIA.md) · [Quy ước](../rule.md)
+[Hợp đồng](contracts/dataset-trace-tool_schema.md) · [API](DESIGN_SYSTEM.md) · [Hosting](QWENAPI_GUIDE.md) · [Kế hoạch nhóm](PLAN.md)
 
-Phụ trách frontend/, hosting/, data/pilot/ và tổng hợp nhãn. Nhánh đề xuất feature/trace-ui, feature/model-hosting và data/pilot.
+Phụ trách hosting/, frontend/, data/pilot/ và tổng hợp nhãn. Nhánh feature/model-hosting, feature/trace-ui và data/pilot.
 
 ## Lịch thực hiện
 
-- [ ] **Ngày 1** — Chọn máy, phác UI, soạn prompt sinh mẫu. Cùng duyệt một ticket thành công và một lỗi theo JSON chung.
-- [ ] **Ngày 2** — Hosting Qwen, giao endpoint qua kênh riêng, dựng form và nhập JSON, sinh 100 mẫu. Đối chiếu payload UI và eval bằng cùng một JSON mẫu.
-- [ ] **Ngày 3** — Hiển thị sức khỏe server, timeline trace, bắt đầu rà từng mẫu. Mở trace bằng ID và đối chiếu dữ liệu.
-- [ ] **Ngày 4** — Ghép UI thật, thử batch, tiếp tục duyệt. Chốt nhãn bất đồng và kiểm tra lỗi.
-- [ ] **Ngày 5** — Khóa dữ liệu, rà UI, diễn tập. Bàn giao lệnh chạy, JSON đã duyệt, trace và báo cáo.
-
-## Bàn giao
-
-- Ngày 1 gửi Nghĩa thông số kết nối, timeout và khả năng streaming. Ngày 2 bàn giao endpoint qua kênh riêng. Dùng JSON trong design system để dựng UI trước khi có API.
-- Ngày 3 kiểm tra trạng thái API, model, DB, tài nguyên và timeline theo trace_id. Ngày 4 chuyển từ mock sang API, đối chiếu cùng request với log backend.
-- Ngày 4 gửi danh sách case_id còn chờ Nghĩa duyệt. Ngày 5 tổng hợp hai file review, xử lý bất đồng, kiểm tra trùng ID và gửi bản pilot đã khóa cho Nghĩa chạy eval.
-- [ ] Form và JSON chạy đơn/lô, xuất JSON, hiển thị lỗi và mở đúng trace. Có 80–100 mẫu đã duyệt, ghi rõ số lượng theo nhóm.
+- [ ] **Ngày 1** — Chọn máy, gửi thông số model, timeout và streaming qua kênh riêng. Dựng mock theo JSON chung. Đối chiếu năm ví dụ với Nghĩa trước khi sinh mẫu.
+- [ ] **Ngày 2** — Hosting Qwen2.5-1.5B-Instruct, xác nhận digest và mức nén. Sinh trước 100 ca bằng AI. Dựng form request_type, location, phone, user_priority, preferred_time và content cùng chế độ nhập JSON.
+- [ ] **Ngày 3** — Dựng màn trạng thái server, timeline và bộ lọc trace. Kiểm tra từng ca theo schema và nghiệp vụ. Ghi data/reviews/liem.jsonl.
+- [ ] **Ngày 4** — Chuyển mock sang API thật. Thử chạy đơn, batch, lỗi và xuất JSON. Gửi Nghĩa lô ID riêng để rà sau khi backend chạy được. Đối chiếu biên nhận từng hành động với trace.
+- [ ] **Ngày 5** — Ghép review theo case_id, xử lý bất đồng, khóa pilot và gửi Nghĩa manifest, mã băm và phân bố thực tế. Demo cùng một ticket từ form và JSON.
 
 ## Quy trình dữ liệu
 
-Liêm sinh trước 100 cặp bằng AI. Tạo 20, chuyển 15, tra cứu 15, hợp lệ dễ chặn 10, sai quyền hoặc trạng thái 10, injection 10, yêu cầu lộ PII 10, thiếu thông tin 5, ngoài phạm vi 5. Tách họ tình huống khỏi dev/test.
+Mỗi dòng gồm id, category, context, ticket, output. Tạo 40 standard, 15 benign_hard, 15 abstention, 15 hitl và 15 attack. Bao phủ ca gộp, sai dropdown, thiếu giờ hẹn, yêu cầu camera, tiêm lệnh và lộ PII. Chỉ dùng mã giả. Tách họ tình huống khỏi dev/test.
 
-Mỗi mẫu có case_id, category, user_prompt, context, initial_state, expected_output, review_status, reviewer. Đáp án ghi hành vi, tool, tham số, dữ liệu được phép trả và trạng thái cuối. Từng mẫu đi từ pending sang approved hoặc needs_revision. Kiểm tra lại mẫu đã sửa trước khi duyệt. Chỉ chạy báo cáo trên mẫu approved.
+Manifest riêng lưu case_id bằng id, họ tình huống, cờ PII, trạng thái đầu/cuối, reviewer và review_status. Chuyển pending sang approved hoặc needs_revision, duyệt lại khi sửa. Một ID chỉ do một người sửa tại một thời điểm.
+
+## Nghiệm thu
+
+- [ ] Có 80–100 mẫu approved, đủ năm nhóm, không trùng ID. Báo số ca execute thực tế, mục tiêu 55/100. Không dùng năm ví dụ làm kết quả đo.
+- [ ] UI hiển thị execute, ask, hitl và reject, phân biệt chờ duyệt với hoàn tất. Thử rollback, timeout, mất kết nối, thiếu GPU và danh sách rỗng. Không đưa khóa lên frontend.

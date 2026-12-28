@@ -22,3 +22,11 @@ Tuần 1 đang được chuẩn bị. Chưa có mã ứng dụng hoặc kết qu
 - [Quy ước nhóm](rule.md) và [hướng dẫn coding agent](agent.md)
 - [Kế hoạch tổng thể](docs/PLAN.md) và kế hoạch tuần 1 của [Nghĩa](docs/WEEK_1_NGHIA.md) và [Liêm](docs/WEEK_1_LIEM.md)
 - [Design system, API và trace](docs/DESIGN_SYSTEM.md)
+
+## Tài liệu tích hợp
+
+- [Kết nối QwenAPI từ backend](docs/QWENAPI_GUIDE.md)
+- [Hợp đồng ticket, bốn tool, trace và cách chấm](docs/contracts/dataset-trace-tool_schema.md)
+- [JSON Schema](docs/contracts/dataset.schema.json) và [5 ca mẫu](docs/contracts/examples.jsonl)
+
+Agent phân loại form cư dân thành execute, ask, hitl hoặc reject. Một lượt execute có thể thực hiện hai hành động trong một giao dịch giả lập. UI dùng trace chi tiết, bộ chấm xuất tám trường cho từng lượt.

@@ -31,3 +31,7 @@ Kiểm tra luồng liên quan, bao gồm lỗi có thể xảy ra. Với thao t�
 Liêm giữ dữ liệu gốc. Mỗi người ghi một dòng JSON cho mỗi case_id được giao trong file review riêng, gồm case_id, reviewer, review_status và reason. Liêm ghép theo case_id vào bản pilot, xử lý trùng và yêu cầu duyệt lại khi mẫu đổi. Chỉ dùng bản đã khóa để chạy eval.
 
 Chốt JSON mẫu trước, sau đó phát triển UI và API trên nhánh riêng. Nếu đổi schema, Nghĩa cập nhật hợp đồng trước, Liêm cập nhật UI theo hợp đồng rồi cùng kiểm tra ghép. Mỗi phần giữ dependency và cấu hình riêng trong thư mục phụ trách.
+
+## Hợp đồng dữ liệu
+
+Nghĩa quản lý docs/contracts/ và API. Liêm quản lý mẫu pilot cùng manifest tách riêng. Dataset dùng id, file review và API dùng case_id với cùng giá trị. Không đưa category của mẫu, output hoặc manifest vào prompt. Mọi cấu hình dùng tối đa hai hành động trong một giao dịch sandbox. Chỉ dùng mã liên hệ giả. Bản xuất tám trường có raw_output chỉ lưu cục bộ trong runs/ hoặc traces/.
