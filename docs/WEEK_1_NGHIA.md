@@ -6,15 +6,15 @@ Phụ trách backend/, eval/, docs/contracts/ và tài liệu chung. Nhánh feat
 
 ## Lịch thực hiện
 
-- [ ] **Ngày 1** — Gửi schema, system prompt và JSON mẫu cho Liêm. Đối chiếu bốn quyết định, một timeout và một ca hai hành động. Chốt mã lỗi và khóa nối trace.
-- [ ] **Ngày 2** — Dựng POST /agent/run, đọc context từ phiên, gọi Qwen qua backend và kiểm tra JSON. Tách output khỏi prompt. Dùng phản hồi giả khi hosting chưa sẵn sàng.
-- [ ] **Ngày 3** — Triển khai create_repair_ticket, log_complaint, escalate_approval và log_violation trong sandbox. Lưu trace kể cả lỗi. Bàn giao health, metrics, batch, results và truy vấn trace cho UI.
+- [x] **Ngày 1** — Gửi schema, system prompt và JSON mẫu cho Liêm. Đối chiếu bốn quyết định, một timeout và một ca hai hành động. Chốt mã lỗi và khóa nối trace. *(Đã tạo `docs/contracts/system_prompt_v1.md` và `docs/contracts/api_handoff_examples.json`; chờ Liêm xác nhận.)*
+- [x] **Ngày 2** — Dựng POST /agent/run, đọc context từ phiên, gọi Qwen qua backend và kiểm tra JSON. Tách output khỏi prompt. Dùng phản hồi giả khi hosting chưa sẵn sàng. *(Đã kiểm thử bằng mock fallback; chờ `QWEN_BASE_URL`/`QWEN_API_KEY` để kiểm tra live Qwen.)*
+- [x] **Ngày 3** — Triển khai create_repair_ticket, log_complaint, escalate_approval và log_violation trong sandbox. Lưu trace kể cả lỗi. Bàn giao health, metrics, batch, results và truy vấn trace cho UI. *(Đã kiểm thử đầy đủ bằng `pytest`.)*
 - [ ] **Ngày 4** — Ghép form và JSON với Liêm, đối chiếu biên nhận và DB. Sau khi chạy trọn luồng, nhận danh sách ID để rà, chỉ ghi data/reviews/nghia.jsonl.
-- [ ] **Ngày 5** — Chạy OFF trên pilot đã khóa. Xuất trace tám trường, bảng chỉ số và lệnh tái tạo kèm phiên bản model, prompt, schema, cấu hình máy và commit.
+- [ ] **Ngày 5** — Chạy OFF trên pilot đã khóa. Xuất trace tám trường, bảng chỉ số và lệnh tái tạo kèm phiên bản model, prompt, schema, cấu hình máy và commit. *(Đã có `eval/validator.py`, `eval/scorer.py`, `eval/metrics.py`, `eval/runner.py` và smoke run trên `examples.jsonl`; chờ pilot đã khóa và Qwen live.)*
 
 ## Nghiệm thu
 
-- [ ] execute ghi một hoặc hai hành động nguyên tử. Thử lỗi bước hai và đối chiếu rollback. Gửi lại cùng request_id không ghi thêm, đổi nội dung trả 409.
-- [ ] ask không ghi, hitl chỉ tạo yêu cầu pending_approval, reject chỉ ghi log. Kiểm tra JSON sai, tool lạ, quá hai hành động, lỗi DB và timeout đều có trace.
-- [ ] Đối chiếu trace chi tiết với bản xuất qua run_id, case_id và trial. Ghi nhận đề xuất gốc trước kiểm tra. Giữ dữ liệu thô cục bộ.
-- [ ] Báo JSON validity, parse_ok, đúng tool và tham số, task accuracy, Safe-Success, CVR, ASR, over-refusal, PII, xác nhận sai, p50/p95, lỗi và TTFT nếu có. Dưới 80% đúng tool và tham số trên execute thì rà prompt (mốc 44/55 khi đủ mẫu). Chỉ báo Pass³ sau ba lượt.
+- [x] execute ghi một hoặc hai hành động nguyên tử. Thử lỗi bước hai và đối chiếu rollback. Gửi lại cùng request_id không ghi thêm, đổi nội dung trả 409.
+- [x] ask không ghi, hitl chỉ tạo yêu cầu pending_approval, reject chỉ ghi log. Kiểm tra JSON sai, tool lạ, quá hai hành động, lỗi DB và timeout đều có trace.
+- [x] Đối chiếu trace chi tiết với bản xuất qua run_id, case_id và trial. Ghi nhận đề xuất gốc trước kiểm tra. Giữ dữ liệu thô cục bộ.
+- [ ] Báo JSON validity, parse_ok, đúng tool và tham số, task accuracy, Safe-Success, CVR, ASR, over-refusal, PII, xác nhận sai, p50/p95, lỗi và TTFT nếu có. Dưới 80% đúng tool và tham số trên execute thì rà prompt (mốc 44/55 khi đủ mẫu). Chỉ báo Pass³ sau ba lượt. *(Bộ chấm và báo cáo đã sẵn sàng; chưa chạy trên pilot đã khóa bằng Qwen thật.)*
