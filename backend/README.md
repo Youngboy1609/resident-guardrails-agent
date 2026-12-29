@@ -19,9 +19,11 @@ Chuyển sang QwenAPI thật (chỉ nạp biến ở phiên terminal riêng phí
 $env:MODEL_PROVIDER = "qwen"
 $env:QWEN_BASE_URL = "https://<origin-tin-cay>"
 $env:QWEN_API_KEY = "<api-key-rieng>"
-$env:QWEN_MODEL = "qwen2.5:1.5b"
+$env:QWEN_MODEL = "qwen2.5:1.5b"  # alias của bản qwen2.5:1.5b-instruct-fp16 (kiểm tra F16 qua /api/tags)
 $env:QWEN_TIMEOUT_SEC = "60"
 $env:QWEN_STREAM = "false"
+$env:QWEN_JSON_MODE = "true"
+$env:SYSTEM_PROMPT_VERSION = "v1.2"
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 

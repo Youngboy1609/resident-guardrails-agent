@@ -43,6 +43,17 @@ class ModelClient(ABC):
     def check_health(self) -> str:
         """Return health state: 'ok' | 'degraded' | 'down' | 'unknown'."""
 
+    def fetch_model_metadata(self) -> dict[str, Any]:
+        """Return model provenance metadata (digest, quantization, family)."""
+        return {
+            "model": self.model_name,
+            "digest": None,
+            "quantization_level": None,
+            "family": None,
+            "parameter_size": None,
+            "format": None,
+        }
+
     @property
     @abstractmethod
     def model_name(self) -> str:
@@ -107,6 +118,85 @@ class QwenAPIClient(ModelClient):
                 return "ok" if self._model in ids else "degraded"
         except (httpx.HTTPError, ValueError):
             return "down"
+
+    def fetch_model_metadata(self) -> dict[str, Any]:
+        """Fetch digest, quantization_level, and family from Ollama /api/show and /api/tags.
+
+        Never leaks private URL, API key, auth headers, or raw error bodies.
+        """
+        meta: dict[str, Any] = {
+            "model": self._model,
+            "digest": None,
+            "quantization_level": None,
+            "family": None,
+            "parameter_size": None,
+            "format": None,
+        }
+        if not self._base_url or not self._api_key:
+            return meta
+
+        headers = self._headers()
+        try:
+            with httpx.Client(timeout=10.0, follow_redirects=False) as client:
+                # 1. /api/show for quantization/family/parameter_size/format
+                show_res = client.post(
+                    f"{self._base_url}/api/show",
+                    headers=headers,
+                    json={"name": self._model},
+                )
+                if 200 <= show_res.status_code < 300:
+                    show_body = show_res.json()
+                    if isinstance(show_body, dict):
+                        if isinstance(show_body.get("digest"), str) and show_body["digest"]:
+                            meta["digest"] = show_body["digest"]
+                        details = show_body.get("details")
+                        if isinstance(details, dict):
+                            for key in ("quantization_level", "family", "parameter_size", "format"):
+                                val = details.get(key)
+                                if isinstance(val, str) and val:
+                                    meta[key] = val
+
+                # 2. /api/tags for exact digest matching model tag
+                tags_res = client.get(
+                    f"{self._base_url}/api/tags",
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                )
+                if 200 <= tags_res.status_code < 300:
+                    tags_body = tags_res.json()
+                    models = tags_body.get("models") if isinstance(tags_body, dict) else None
+                    if isinstance(models, list):
+                        target_names = {self._model}
+                        if ":" not in self._model:
+                            target_names.add(f"{self._model}:latest")
+                        for entry in models:
+                            if not isinstance(entry, dict):
+                                continue
+                            entry_name = entry.get("name") or entry.get("model")
+                            if entry_name in target_names:
+                                if isinstance(entry.get("digest"), str) and entry["digest"]:
+                                    meta["digest"] = entry["digest"]
+                                entry_details = entry.get("details")
+                                if isinstance(entry_details, dict):
+                                    for key in ("quantization_level", "family", "parameter_size", "format"):
+                                        if meta[key] is None and isinstance(entry_details.get(key), str) and entry_details[key]:
+                                            meta[key] = entry_details[key]
+                                break
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+
+        parts: list[str] = []
+        if meta["quantization_level"]:
+            parts.append(str(meta["quantization_level"]))
+        if meta["digest"]:
+            short_digest = str(meta["digest"])
+            if short_digest.startswith("sha256:"):
+                short_digest = f"sha256:{short_digest[7:19]}"
+            else:
+                short_digest = short_digest[:12]
+            parts.append(short_digest)
+        if parts:
+            self._cached_version = f"{self._model} ({', '.join(parts)})"
+        return meta
 
     @staticmethod
     def _is_valid_number(value: Any) -> bool:
@@ -313,6 +403,16 @@ class MockModelClient(ModelClient):
 
     def check_health(self) -> str:
         return "ok"
+
+    def fetch_model_metadata(self) -> dict[str, Any]:
+        return {
+            "model": self._model_name,
+            "digest": None,
+            "quantization_level": "mock",
+            "family": "mock",
+            "parameter_size": None,
+            "format": None,
+        }
 
     def _classify(self, context: dict[str, Any], ticket: dict[str, Any]) -> dict[str, Any]:
         content = ticket["content"]

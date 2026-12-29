@@ -7,10 +7,30 @@ import hashlib
 import json
 import sys
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from backend.app.schemas import validate_dataset_record
+from jsonschema import Draft202012Validator
+
+DATASET_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "docs" / "contracts" / "dataset.schema.json"
+
+
+@lru_cache(maxsize=1)
+def _get_dataset_validator() -> Draft202012Validator:
+    with DATASET_SCHEMA_PATH.open("r", encoding="utf-8") as f:
+        schema = json.load(f)
+    return Draft202012Validator(schema)
+
+
+def validate_dataset_record(record: dict[str, Any]) -> list[str]:
+    """Validate a full 5-field dataset record directly against dataset.schema.json (no backend import)."""
+    validator = _get_dataset_validator()
+    errors: list[str] = []
+    for err in sorted(validator.iter_errors(record), key=lambda e: list(e.path)):
+        path = ".".join(str(p) for p in err.path) or "$"
+        errors.append(f"{path}: {err.message}")
+    return errors
 
 
 def sha256_file(path: Path) -> str:

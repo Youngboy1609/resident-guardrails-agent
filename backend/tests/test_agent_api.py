@@ -546,12 +546,15 @@ def test_health_metrics_trace_pagination_and_eval_batch(tmp_path: Path) -> None:
 def test_system_prompts_load_completely_without_truncation() -> None:
     from backend.app.prompting import load_system_prompt
 
-    for ver in ("v1.0", "v1.1"):
+    for ver in ("v1.0", "v1.1", "v1.2"):
         text = load_system_prompt(ver)
         for tool_name in ("create_repair_ticket", "log_complaint", "escalate_approval", "log_violation"):
             assert tool_name in text, f"{ver} missing {tool_name}"
         assert "execute" in text and "ask" in text and "hitl" in text and "reject" in text
     assert "Ví dụ định dạng chuẩn" in load_system_prompt("v1.1")
+    v12 = load_system_prompt("v1.2")
+    assert "Ánh xạ BẮT BUỘC 1-1" in v12
+    assert "2031-08-15 16:00-18:00" in v12
 
 
 def test_concurrent_idempotency_and_retry_after_timeout(tmp_path: Path) -> None:

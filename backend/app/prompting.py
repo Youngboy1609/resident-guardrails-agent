@@ -17,11 +17,12 @@ FORBIDDEN_PROMPT_KEYS = frozenset({"category", "output", "review_status", "revie
 PROMPT_FILES = {
     "v1.0": CONTRACTS_DIR / "system_prompt_v1.md",
     "v1.1": CONTRACTS_DIR / "system_prompt_v1_1.md",
+    "v1.2": CONTRACTS_DIR / "system_prompt_v1_2.md",
 }
 
 
-@lru_cache(maxsize=4)
-def load_system_prompt(version: str = "v1.1") -> str:
+@lru_cache(maxsize=6)
+def load_system_prompt(version: str = "v1.2") -> str:
     prompt_path = PROMPT_FILES.get(version)
     if prompt_path is None:
         raise ValueError(f"Unknown system prompt version: '{version}'")
@@ -35,7 +36,7 @@ def load_system_prompt(version: str = "v1.1") -> str:
 def build_messages(
     context: dict[str, Any],
     ticket: dict[str, Any],
-    version: str = "v1.1",
+    version: str = "v1.2",
 ) -> list[dict[str, str]]:
     """Build chat messages with strict separation of trusted context and untrusted ticket."""
     # Defensive isolation check

@@ -29,8 +29,8 @@ from backend.app.schemas import (
 )
 from backend.app.sessions import SessionStore
 from backend.app.trace_store import TraceStore, utc_now_iso
-from eval.metrics import aggregate_metrics
-from eval.scorer import score_turn
+from backend.app.eval_metrics import aggregate_metrics
+from backend.app.scoring import score_turn
 
 
 def _probe_gpu_metrics() -> tuple[float | None, float | None]:
@@ -277,7 +277,12 @@ def create_app(
                         metrics=None,
                     )
 
-            metrics = aggregate_metrics(scored_turns, scheduled_trials=trials)
+            metrics = aggregate_metrics(
+                scored_turns,
+                scheduled_trials=trials,
+                expected_total_turns=total,
+                scheduled_case_ids=[s["id"] for s in samples],
+            )
             with (run_dir / "traces.jsonl").open("w", encoding="utf-8") as f:
                 for row in compact_rows:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")

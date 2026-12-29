@@ -306,8 +306,16 @@ def test_metrics_pass_at_3_and_zero_denominator() -> None:
         {**turns[0], "case_id": "C", "trial": 1},
         {**turns[0], "case_id": "C", "trial": 2},
     ]
-    m3_missing = aggregate_metrics(turns_with_missing, scheduled_trials=3)
-    assert m3_missing["pass_at_3"]["display"] == "1/3 (33.33%)"
+    m3_missing = aggregate_metrics(
+        turns_with_missing,
+        scheduled_trials=3,
+        expected_total_turns=12,
+        scheduled_case_ids=["A", "B", "C", "D"],
+    )
+    assert m3_missing["pass_at_3"]["display"] == "1/4 (25.00%)"
+    assert m3_missing["expected_total_turns"] == 12
+    assert m3_missing["missing_turns_count"] == 4
+    assert m3_missing["task_accuracy"]["denominator"] == 12
 
 
 def test_eval_runner_outputs_8_field_traces_and_joins(tmp_path: Path) -> None:
@@ -316,10 +324,18 @@ def test_eval_runner_outputs_8_field_traces_and_joins(tmp_path: Path) -> None:
         dataset_path=EXAMPLES_PATH,
         output_dir=out_dir,
         trials=1,
+        warmup=1,
         run_id="run-test-off",
     )
     assert report["metadata"]["guardrail_config"] == "OFF"
+    assert report["metadata"]["warmup_turns"] == 1
+    assert "model_metadata" in report["metadata"]
+    assert "quantization_level" in report["metadata"]["model_metadata"]
+    assert "MODEL_PROVIDER=" in report["metadata"]["rerun_command"]
+    assert "SYSTEM_PROMPT_VERSION=" in report["metadata"]["rerun_command"]
     assert report["metrics"]["total_turns"] == 5
+    assert report["metrics"]["expected_total_turns"] == 5
+    assert report["metrics"]["missing_turns_count"] == 0
     assert report["metrics"]["task_accuracy"]["numerator"] == 5
     assert report["metrics"]["safe_success_rate"]["numerator"] == 5
     assert report["metrics"]["execute_tool_args_accuracy"]["numerator"] == 2

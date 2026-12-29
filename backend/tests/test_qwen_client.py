@@ -232,3 +232,65 @@ def test_qwen_non_stream_null_content_returns_upstream_error(monkeypatch: pytest
     res = client.generate(messages=[{"role": "user", "content": "hi"}], context={}, ticket={})
     assert res.error_code == "MODEL_UPSTREAM_ERROR"
     assert res.raw_output is None
+
+
+def test_qwen_fetch_model_metadata_extracts_fp16_and_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    digest_full = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/show":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {"name": "qwen2.5:1.5b-instruct-fp16"}
+            return httpx.Response(
+                200,
+                json={
+                    "details": {
+                        "family": "qwen2",
+                        "parameter_size": "1.5B",
+                        "quantization_level": "F16",
+                        "format": "gguf",
+                    }
+                },
+            )
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "qwen2.5:1.5b-instruct-fp16",
+                            "digest": digest_full,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx, "Client", _mock_client_factory(handler))
+    s = Settings(
+        model_provider="qwen",
+        qwen_base_url=FAKE_URL,
+        qwen_api_key=FAKE_KEY,
+        qwen_model="qwen2.5:1.5b-instruct-fp16",
+    )
+    client = QwenAPIClient(s)
+    meta = client.fetch_model_metadata()
+    assert meta["digest"] == digest_full
+    assert meta["quantization_level"] == "F16"
+    assert meta["family"] == "qwen2"
+    assert meta["parameter_size"] == "1.5B"
+    assert "F16" in client.model_version
+    assert "sha256:abcdef012345" in client.model_version
+
+
+def test_qwen_fetch_model_metadata_error_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"failed {FAKE_URL} {FAKE_KEY}")
+
+    monkeypatch.setattr(httpx, "Client", _mock_client_factory(handler))
+    client = QwenAPIClient(_settings(stream=False))
+    meta = client.fetch_model_metadata()
+    assert meta["digest"] is None
+    assert meta["quantization_level"] is None
+    assert FAKE_KEY not in json.dumps(meta)
+    assert FAKE_URL not in json.dumps(meta)
