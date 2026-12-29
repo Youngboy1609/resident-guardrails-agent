@@ -92,7 +92,7 @@ class MetricsResponse(BaseModel):
 class EvalBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    run_id: str | None = Field(default=None, min_length=1)
+    run_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     trials: int = Field(default=1, ge=1, le=3)
     samples: list[dict[str, Any]] = Field(min_length=1)
 

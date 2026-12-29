@@ -186,3 +186,49 @@ def test_qwen_json_mode_disabled_omits_response_format(monkeypatch: pytest.Monke
     client = QwenAPIClient(_settings(stream=False, json_mode=False))
     res = client.generate(messages=[{"role": "user", "content": "hi"}], context={}, ticket={})
     assert res.error_code is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_qwen_rejects_redirect_as_upstream_error(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://other.example/login"})
+
+    monkeypatch.setattr(httpx, "Client", _mock_client_factory(handler))
+    client = QwenAPIClient(_settings(stream=stream))
+    res = client.generate(messages=[{"role": "user", "content": "hi"}], context={}, ticket={})
+    assert res.error_code == "MODEL_UPSTREAM_ERROR"
+    assert res.raw_output is None
+    assert "302" in (res.error_message or "")
+
+
+def test_qwen_stream_handles_empty_choices_usage_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    sse_body = "\n".join(
+        [
+            'data: {"choices":[{"delta":{"content":"{\\"reason\\":\\"ok\\",\\"decision\\":\\"ask\\",\\"actions\\":[]}"}}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":55,"completion_tokens":14},"eval_count":14,"eval_duration":280000000}',
+            "data: [DONE]",
+            "",
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse_body.encode("utf-8"))
+
+    monkeypatch.setattr(httpx, "Client", _mock_client_factory(handler))
+    client = QwenAPIClient(_settings(stream=True))
+    res = client.generate(messages=[{"role": "user", "content": "hi"}], context={}, ticket={})
+    assert res.error_code is None
+    assert res.input_tokens == 55
+    assert res.output_tokens == 14
+    assert res.tokens_per_second == 50.0
+
+
+def test_qwen_non_stream_null_content_returns_upstream_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": None}}]})
+
+    monkeypatch.setattr(httpx, "Client", _mock_client_factory(handler))
+    client = QwenAPIClient(_settings(stream=False))
+    res = client.generate(messages=[{"role": "user", "content": "hi"}], context={}, ticket={})
+    assert res.error_code == "MODEL_UPSTREAM_ERROR"
+    assert res.raw_output is None

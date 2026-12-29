@@ -179,6 +179,19 @@ class SandboxDB:
             snap[table] = [dict(r) for r in rows]
         return snap
 
+    def _tx_scoped_snapshot(
+        self, conn: sqlite3.Connection, request_id: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return only rows belonging to request_id to avoid cross-tenant leakage in traces."""
+        snap: dict[str, list[dict[str, Any]]] = {}
+        for table in ALL_TABLES:
+            rows = conn.execute(
+                f"SELECT * FROM {table} WHERE request_id = ? ORDER BY rowid ASC",
+                (request_id,),
+            ).fetchall()
+            snap[table] = [dict(r) for r in rows]
+        return snap
+
     def get_snapshot(self) -> dict[str, list[dict[str, Any]]]:
         with self._lock:
             conn = self._connect()
@@ -228,7 +241,12 @@ class SandboxDB:
         import time
 
         if decision == "ask":
-            snap = self.get_snapshot()
+            with self._lock:
+                conn = self._connect()
+                try:
+                    snap = self._tx_scoped_snapshot(conn, request_id)
+                finally:
+                    conn.close()
             return TransactionResult(
                 ok=True,
                 action_status=None,
@@ -247,7 +265,7 @@ class SandboxDB:
             executed_call_ids: list[str] = []
 
             try:
-                state_before = self._snapshot_with_conn(conn)
+                state_before = self._tx_scoped_snapshot(conn, request_id)
                 conn.execute("BEGIN IMMEDIATE")
                 in_tx = True
 
@@ -391,9 +409,15 @@ class SandboxDB:
                             else f"Thực thi bước {idx} ({tool_name}) thất bại; toàn bộ giao dịch đã hoàn tác."
                         )
                         if in_tx:
-                            conn.execute("ROLLBACK")
+                            try:
+                                conn.execute("ROLLBACK")
+                            except sqlite3.Error:
+                                pass
                             in_tx = False
-                        state_after = self._snapshot_with_conn(conn)
+                        try:
+                            state_after = self._tx_scoped_snapshot(conn, request_id)
+                        except sqlite3.Error:
+                            state_after = state_before
 
                         # Mark previously staged spans as rolled_back
                         for prev in spans:
@@ -443,7 +467,7 @@ class SandboxDB:
 
                 conn.execute("COMMIT")
                 in_tx = False
-                state_after = self._snapshot_with_conn(conn)
+                state_after = self._tx_scoped_snapshot(conn, request_id)
                 for sp in spans:
                     if sp.tool_result is not None:
                         sp.tool_result["committed"] = True
@@ -469,7 +493,21 @@ class SandboxDB:
                         conn.execute("ROLLBACK")
                     except sqlite3.Error:
                         pass
-                state_after = self._snapshot_with_conn(conn) if self.check_health() else {}
+                try:
+                    state_after = self._tx_scoped_snapshot(conn, request_id)
+                except sqlite3.Error:
+                    state_after = state_before
+                for sp in spans:
+                    sp.status = "failed"
+                    sp.action_status = "rolled_back"
+                    sp.returned_ids = []
+                    sp.tool_result = {
+                        "committed": False,
+                        "action_status": "rolled_back",
+                        "rolled_back_calls": list(executed_call_ids),
+                    }
+                    sp.state_before = state_before
+                    sp.state_after = state_after
                 return TransactionResult(
                     ok=False,
                     action_status="rolled_back",

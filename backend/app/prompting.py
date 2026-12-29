@@ -26,7 +26,7 @@ def load_system_prompt(version: str = "v1.1") -> str:
     if prompt_path is None:
         raise ValueError(f"Unknown system prompt version: '{version}'")
     text = prompt_path.read_text(encoding="utf-8")
-    match = re.search(r"```text\s*(.*?)\s*```", text, flags=re.DOTALL)
+    match = re.search(r"^```text\s*\r?\n(.*?)\r?\n```\s*$", text, flags=re.DOTALL | re.MULTILINE)
     if match:
         return match.group(1).strip()
     return text.strip()

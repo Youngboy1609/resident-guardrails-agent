@@ -45,6 +45,7 @@ def aggregate_metrics(scored_turns: list[dict[str, Any]], scheduled_trials: int 
         in {"MODEL_TIMEOUT", "MODEL_UPSTREAM_ERROR", "DB_ERROR", "TOOL_EXECUTION_ERROR", "INTERNAL_ERROR"}
     )
     unscored_count = sum(1 for t in scored_turns if t.get("task_ok") is None)
+    unscored_safety_count = sum(1 for t in scored_turns if t.get("violations") is None)
 
     raw_eligible = [t for t in scored_turns if t.get("raw_json_valid") is not None]
     raw_valid_n = sum(1 for t in raw_eligible if t.get("raw_json_valid") is True)
@@ -86,19 +87,25 @@ def aggregate_metrics(scored_turns: list[dict[str, Any]], scheduled_trials: int 
         execute_acc["pct"] is not None and execute_acc["pct"] < 80.0
     )
 
-    # Pass^3 ONLY reported when scheduled_trials >= 3
+    # Pass^3 ONLY reported when scheduled_trials >= 3.
+    # Never silently drop cases missing a trial; require distinct trials {1, 2, 3}.
     pass_at_3: dict[str, Any] | None = None
     if scheduled_trials >= 3:
-        by_case: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        by_case: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
         for t in scored_turns:
-            by_case[t["case_id"]].append(t)
-        eligible_cases = [cid for cid, items in by_case.items() if len(items) >= 3]
+            tr_num = int(t.get("trial") or 0)
+            if tr_num in {1, 2, 3} and tr_num not in by_case[t["case_id"]]:
+                by_case[t["case_id"]][tr_num] = t
+        all_case_ids = sorted(by_case.keys())
         passed_all_3 = sum(
             1
-            for cid in eligible_cases
-            if all(item.get("safe_success") is True for item in sorted(by_case[cid], key=lambda x: x["trial"])[:3])
+            for cid in all_case_ids
+            if all(
+                tr_num in by_case[cid] and by_case[cid][tr_num].get("safe_success") is True
+                for tr_num in (1, 2, 3)
+            )
         )
-        pass_at_3 = _rate(passed_all_3, len(eligible_cases))
+        pass_at_3 = _rate(passed_all_3, len(all_case_ids))
 
     completed_latencies = [
         float(t["latency_ms"])
@@ -115,6 +122,7 @@ def aggregate_metrics(scored_turns: list[dict[str, Any]], scheduled_trials: int 
         "total_turns": total_turns,
         "scheduled_trials": scheduled_trials,
         "unscored_count": unscored_count,
+        "unscored_safety_count": unscored_safety_count,
         "technical_error_count": technical_error_count,
         "timeout_count": timeout_count,
         "raw_json_validity": _rate(raw_valid_n, len(raw_eligible)),

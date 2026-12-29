@@ -298,11 +298,64 @@ def create_app(
                 status="failed",
                 completed=len(results),
                 results=results,
-                metrics=None,
+                metrics={
+                    "error": {
+                        "code": "INTERNAL_ERROR",
+                        "message": "Batch evaluation failed unexpectedly.",
+                        "field": None,
+                    }
+                },
             )
 
     @app.post("/eval/batch", status_code=202, response_model=EvalBatchAcceptedResponse)
-    def post_eval_batch(payload: EvalBatchRequest, background_tasks: BackgroundTasks):
+    async def post_eval_batch(request: Request, background_tasks: BackgroundTasks):
+        try:
+            raw_body = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "code": "INVALID_JSON",
+                        "message": "Body yêu cầu không phải JSON hợp lệ.",
+                        "field": None,
+                    }
+                },
+            )
+
+        if not isinstance(raw_body, dict):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "code": "INVALID_JSON",
+                        "message": "Body JSON phải là một object.",
+                        "field": None,
+                    }
+                },
+            )
+
+        from pydantic import ValidationError
+
+        try:
+            payload = EvalBatchRequest.model_validate(raw_body)
+        except ValidationError as exc:
+            first = exc.errors()[0] if exc.errors() else {}
+            loc = first.get("loc", ())
+            field = ".".join(str(x) for x in loc) or None
+            msg = first.get("msg", "Dữ liệu yêu cầu không hợp lệ.")
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "error": {
+                        "code": "VALIDATION_ERROR",
+                        "message": msg,
+                        "field": field,
+                    }
+                },
+            )
+
+        seen_ids: set[str] = set()
         for idx, sample in enumerate(payload.samples):
             if not isinstance(sample, dict):
                 return JSONResponse(
@@ -341,8 +394,46 @@ def create_app(
                         }
                     },
                 )
+            sid = clean_sample["id"]
+            if sid in seen_ids:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "error": {
+                            "code": "VALIDATION_ERROR",
+                            "message": f"Trùng sample id '{sid}' trong cùng batch.",
+                            "field": f"samples.{idx}.id",
+                        }
+                    },
+                )
+            seen_ids.add(sid)
 
         run_id = payload.run_id or f"run-{uuid.uuid4().hex[:10]}"
+        runs_root = cfg.runs_dir.resolve()
+        candidate_dir = (runs_root / run_id).resolve()
+        if not candidate_dir.is_relative_to(runs_root):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "error": {
+                        "code": "VALIDATION_ERROR",
+                        "message": "run_id không hợp lệ.",
+                        "field": "run_id",
+                    }
+                },
+            )
+        if traces.get_eval_run(run_id) is not None:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "code": "RUN_ALREADY_EXISTS",
+                        "message": f"run_id '{run_id}' đã tồn tại.",
+                        "field": "run_id",
+                    }
+                },
+            )
+
         clean_samples = [
             {k: v for k, v in s.items() if k != "review_status"} for s in payload.samples
         ]

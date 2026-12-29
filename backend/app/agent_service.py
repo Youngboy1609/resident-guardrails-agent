@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -81,6 +82,16 @@ class AgentService:
         self.sandbox_db = sandbox_db
         self.trace_store = trace_store
         self.model_client = model_client
+        self._inflight_guard = threading.Lock()
+        self._inflight_locks: dict[str, threading.Lock] = {}
+
+    def _get_request_lock(self, request_id: str) -> threading.Lock:
+        with self._inflight_guard:
+            lock = self._inflight_locks.get(request_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._inflight_locks[request_id] = lock
+            return lock
 
     def record_error_trace(
         self,
@@ -174,6 +185,55 @@ class AgentService:
         persist_trace: bool = True,
     ) -> AgentTurnOutcome:
         """Execute one full agent turn with tracing, validation, and atomic tool execution."""
+        if not use_idempotency:
+            return self._run_turn_unlocked(
+                request_id=request_id,
+                session_id=session_id,
+                ticket=ticket,
+                case_id=case_id,
+                run_id=run_id,
+                trial=trial,
+                context_override=context_override,
+                sandbox_override=sandbox_override,
+                model_override=model_override,
+                fault_hook=fault_hook,
+                use_idempotency=False,
+                persist_trace=persist_trace,
+            )
+
+        lock = self._get_request_lock(request_id)
+        with lock:
+            return self._run_turn_unlocked(
+                request_id=request_id,
+                session_id=session_id,
+                ticket=ticket,
+                case_id=case_id,
+                run_id=run_id,
+                trial=trial,
+                context_override=context_override,
+                sandbox_override=sandbox_override,
+                model_override=model_override,
+                fault_hook=fault_hook,
+                use_idempotency=True,
+                persist_trace=persist_trace,
+            )
+
+    def _run_turn_unlocked(
+        self,
+        *,
+        request_id: str,
+        session_id: str,
+        ticket: dict[str, Any],
+        case_id: str | None = None,
+        run_id: str | None = None,
+        trial: int | None = None,
+        context_override: dict[str, Any] | None = None,
+        sandbox_override: SandboxDB | None = None,
+        model_override: ModelClient | None = None,
+        fault_hook: FaultHook | None = None,
+        use_idempotency: bool = True,
+        persist_trace: bool = True,
+    ) -> AgentTurnOutcome:
         trace_id = f"tr-{uuid.uuid4().hex[:12]}"
         started_at = utc_now_iso()
         t_start = time.perf_counter()
@@ -384,7 +444,7 @@ class AgentService:
                 final_response=None,
                 error_obj=err,
                 context=context,
-                save_idem=True,
+                save_idem=False,
                 req_hash=req_hash,
             )
 
@@ -443,7 +503,7 @@ class AgentService:
                 tokens_per_second=inf_result.tokens_per_second,
                 raw_json_valid=None,
                 parse_ok=None,
-                save_idem=True,
+                save_idem=False,
                 req_hash=req_hash,
             )
 
@@ -615,7 +675,7 @@ class AgentService:
                 tokens_per_second=inf_result.tokens_per_second,
                 raw_json_valid=True,
                 parse_ok=True,
-                save_idem=True,
+                save_idem=False,
                 req_hash=req_hash,
             )
 

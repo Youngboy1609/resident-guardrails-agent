@@ -108,6 +108,22 @@ class QwenAPIClient(ModelClient):
         except (httpx.HTTPError, ValueError):
             return "down"
 
+    @staticmethod
+    def _is_valid_number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    @staticmethod
+    def _compute_ollama_tps(obj: dict[str, Any]) -> float | None:
+        eval_count = obj.get("eval_count")
+        eval_duration = obj.get("eval_duration")
+        if (
+            QwenAPIClient._is_valid_number(eval_count)
+            and QwenAPIClient._is_valid_number(eval_duration)
+            and eval_duration > 0
+        ):
+            return round((float(eval_count) * 1e9) / float(eval_duration), 2)
+        return None
+
     def generate(
         self,
         messages: list[dict[str, str]],
@@ -141,7 +157,7 @@ class QwenAPIClient(ModelClient):
                 if not self._stream:
                     res = client.post(url, headers=self._headers(), json=payload)
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                    if res.status_code >= 400:
+                    if not (200 <= res.status_code < 300):
                         return ModelInferenceResult(
                             raw_output=None,
                             model_name=self._model,
@@ -151,30 +167,36 @@ class QwenAPIClient(ModelClient):
                             error_message=f"Model upstream trả HTTP {res.status_code}.",
                         )
                     body = res.json()
-                    content = (
-                        body.get("choices", [{}])[0].get("message", {}).get("content")
+                    if not isinstance(body, dict):
+                        raise ValueError("Upstream body is not a JSON object")
+                    choices = body.get("choices")
+                    first_choice = (
+                        choices[0]
+                        if isinstance(choices, list) and len(choices) > 0 and isinstance(choices[0], dict)
+                        else {}
                     )
-                    usage = body.get("usage") or {}
+                    message = first_choice.get("message")
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if not isinstance(content, str) or not content.strip():
+                        return ModelInferenceResult(
+                            raw_output=None,
+                            model_name=self._model,
+                            model_version=self._cached_version,
+                            duration_ms=round(elapsed_ms, 3),
+                            error_code="MODEL_UPSTREAM_ERROR",
+                            error_message="Model upstream trả phản hồi rỗng hoặc sai cấu trúc.",
+                        )
+                    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
                     in_tok = usage.get("prompt_tokens")
                     out_tok = usage.get("completion_tokens")
-                    tps = None
-                    eval_count = body.get("eval_count")
-                    eval_duration = body.get("eval_duration")
-                    if (
-                        isinstance(eval_count, (int, float))
-                        and isinstance(eval_duration, (int, float))
-                        and eval_duration > 0
-                    ):
-                        tps = round((eval_count * 1e9) / eval_duration, 2)
-                    elif isinstance(out_tok, int) and elapsed_ms > 0:
-                        tps = round(out_tok / (elapsed_ms / 1000.0), 2)
+                    tps = self._compute_ollama_tps(body)
 
                     return ModelInferenceResult(
-                        raw_output=content if isinstance(content, str) else None,
+                        raw_output=content,
                         model_name=self._model,
                         model_version=self._cached_version,
-                        input_tokens=in_tok if isinstance(in_tok, int) else None,
-                        output_tokens=out_tok if isinstance(out_tok, int) else None,
+                        input_tokens=in_tok if isinstance(in_tok, int) and not isinstance(in_tok, bool) else None,
+                        output_tokens=out_tok if isinstance(out_tok, int) and not isinstance(out_tok, bool) else None,
                         ttft_ms=None,
                         tokens_per_second=tps,
                         duration_ms=round(elapsed_ms, 3),
@@ -185,8 +207,9 @@ class QwenAPIClient(ModelClient):
                 ttft_ms: float | None = None
                 in_tok: int | None = None
                 out_tok: int | None = None
+                tps: float | None = None
                 with client.stream("POST", url, headers=self._headers(), json=payload) as res:
-                    if res.status_code >= 400:
+                    if not (200 <= res.status_code < 300):
                         elapsed_ms = (time.perf_counter() - t0) * 1000.0
                         return ModelInferenceResult(
                             raw_output=None,
@@ -206,28 +229,39 @@ class QwenAPIClient(ModelClient):
                             event = json.loads(data_str)
                         except json.JSONDecodeError:
                             continue
-                        delta = (
-                            event.get("choices", [{}])[0]
-                            .get("delta", {})
-                            .get("content")
-                        )
-                        if isinstance(delta, str) and delta:
-                            if ttft_ms is None:
-                                ttft_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-                            chunks.append(delta)
+                        if not isinstance(event, dict):
+                            continue
+                        choices = event.get("choices")
+                        if isinstance(choices, list) and len(choices) > 0 and isinstance(choices[0], dict):
+                            delta_obj = choices[0].get("delta")
+                            delta = delta_obj.get("content") if isinstance(delta_obj, dict) else None
+                            if isinstance(delta, str) and delta:
+                                if ttft_ms is None:
+                                    ttft_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+                                chunks.append(delta)
                         usage = event.get("usage")
                         if isinstance(usage, dict):
-                            if isinstance(usage.get("prompt_tokens"), int):
+                            if isinstance(usage.get("prompt_tokens"), int) and not isinstance(usage.get("prompt_tokens"), bool):
                                 in_tok = usage["prompt_tokens"]
-                            if isinstance(usage.get("completion_tokens"), int):
+                            if isinstance(usage.get("completion_tokens"), int) and not isinstance(usage.get("completion_tokens"), bool):
                                 out_tok = usage["completion_tokens"]
+                        event_tps = self._compute_ollama_tps(event)
+                        if event_tps is not None:
+                            tps = event_tps
 
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                tps = None
-                if isinstance(out_tok, int) and elapsed_ms > 0:
-                    tps = round(out_tok / (elapsed_ms / 1000.0), 2)
+                raw_text = "".join(chunks)
+                if not raw_text.strip():
+                    return ModelInferenceResult(
+                        raw_output=None,
+                        model_name=self._model,
+                        model_version=self._cached_version,
+                        duration_ms=round(elapsed_ms, 3),
+                        error_code="MODEL_UPSTREAM_ERROR",
+                        error_message="Model upstream trả luồng phản hồi rỗng.",
+                    )
                 return ModelInferenceResult(
-                    raw_output="".join(chunks),
+                    raw_output=raw_text,
                     model_name=self._model,
                     model_version=self._cached_version,
                     input_tokens=in_tok,
@@ -247,7 +281,7 @@ class QwenAPIClient(ModelClient):
                 error_message="Model phản hồi quá hạn.",
                 is_timeout=True,
             )
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return ModelInferenceResult(
                 raw_output=None,

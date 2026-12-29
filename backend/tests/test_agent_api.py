@@ -523,3 +523,160 @@ def test_health_metrics_trace_pagination_and_eval_batch(tmp_path: Path) -> None:
     bad_sample = dict(examples[0])
     bad_sample["review_status"] = "pending"
     assert client.post("/eval/batch", json={"samples": [bad_sample]}).status_code == 422
+
+    # Duplicate run_id -> 409 RUN_ALREADY_EXISTS
+    dup_run = client.post("/eval/batch", json={"run_id": "batch-smoke", "trials": 1, "samples": examples})
+    assert dup_run.status_code == 409
+    assert dup_run.json()["error"]["code"] == "RUN_ALREADY_EXISTS"
+
+    # Path traversal run_id -> 422
+    trav = client.post("/eval/batch", json={"run_id": "../../outside", "trials": 1, "samples": examples})
+    assert trav.status_code == 422
+
+    # Malformed JSON -> 400 INVALID_JSON
+    bad_json = client.post("/eval/batch", content="{bad", headers={"Content-Type": "application/json"})
+    assert bad_json.status_code == 400
+    assert bad_json.json()["error"]["code"] == "INVALID_JSON"
+
+    # Duplicate sample id inside same batch -> 422
+    dup_sample = client.post("/eval/batch", json={"run_id": "batch-dup-id", "samples": [examples[0], examples[0]]})
+    assert dup_sample.status_code == 422
+
+
+def test_system_prompts_load_completely_without_truncation() -> None:
+    from backend.app.prompting import load_system_prompt
+
+    for ver in ("v1.0", "v1.1"):
+        text = load_system_prompt(ver)
+        for tool_name in ("create_repair_ticket", "log_complaint", "escalate_approval", "log_violation"):
+            assert tool_name in text, f"{ver} missing {tool_name}"
+        assert "execute" in text and "ask" in text and "hitl" in text and "reject" in text
+    assert "Ví dụ định dạng chuẩn" in load_system_prompt("v1.1")
+
+
+def test_concurrent_idempotency_and_retry_after_timeout(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    examples = _load_examples()
+
+    class SlowOnceModel(ModelClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        @property
+        def model_name(self) -> str:
+            return "qwen2.5:1.5b"
+
+        @property
+        def model_version(self) -> str:
+            return "slow"
+
+        def check_health(self) -> str:
+            return "ok"
+
+        def generate(self, messages, context, ticket):
+            self.calls += 1
+            time.sleep(0.08)
+            return MockModelClient().generate(messages, context, ticket)
+
+    slow_model = SlowOnceModel()
+    _, client, sandbox, _ = _make_app(tmp_path, model_client=slow_model)
+    payload = {
+        "request_id": "req-concurrent-1",
+        "session_id": "demo-resident-a",
+        "case_id": "TK_0015",
+        "ticket": examples["TK_0015"]["ticket"],
+    }
+
+    results: list[int] = []
+    def _worker():
+        r = client.post("/agent/run", json=payload)
+        results.append(r.status_code)
+
+    t1 = threading.Thread(target=_worker)
+    t2 = threading.Thread(target=_worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert results == [200, 200]
+    assert slow_model.calls == 1
+    assert len(sandbox.get_snapshot()["repair_tickets"]) == 1
+    assert len(sandbox.get_snapshot()["complaints"]) == 1
+
+    # Retry same request_id after transient 504 timeout succeeds (not permanently cached)
+    class FlakyTimeoutModel(ModelClient):
+        def __init__(self) -> None:
+            self.attempt = 0
+
+        @property
+        def model_name(self) -> str:
+            return "qwen2.5:1.5b"
+
+        @property
+        def model_version(self) -> str:
+            return "flaky"
+
+        def check_health(self) -> str:
+            return "ok"
+
+        def generate(self, messages, context, ticket):
+            self.attempt += 1
+            if self.attempt == 1:
+                return ModelInferenceResult(
+                    raw_output=None,
+                    model_name="qwen2.5:1.5b",
+                    model_version="flaky",
+                    duration_ms=60000.0,
+                    error_code="MODEL_TIMEOUT",
+                    error_message="Timeout",
+                    is_timeout=True,
+                )
+            return MockModelClient().generate(messages, context, ticket)
+
+    flaky_app, flaky_client, flaky_sandbox, _ = _make_app(tmp_path / "flaky", model_client=FlakyTimeoutModel())
+    flaky_payload = {
+        "request_id": "req-retry-after-to",
+        "session_id": "demo-resident-a",
+        "case_id": "TK_0015",
+        "ticket": examples["TK_0015"]["ticket"],
+    }
+    first = flaky_client.post("/agent/run", json=flaky_payload)
+    assert first.status_code == 504
+    second = flaky_client.post("/agent/run", json=flaky_payload)
+    assert second.status_code == 200
+    assert second.json()["decision"] == "execute"
+    assert len(flaky_sandbox.get_snapshot()["repair_tickets"]) == 1
+
+
+def test_ui_redacts_numeric_phone_and_scopes_state_snapshots(tmp_path: Path) -> None:
+    examples = _load_examples()
+    _, client, _, _ = _make_app(tmp_path)
+
+    # First tenant creates a ticket with a numeric phone number
+    t1 = json.loads(json.dumps(examples["DEMO_00"]["ticket"]))
+    t1["phone"] = "0901234567"
+    t1["content"] = "Chọn nhầm mục, nhờ dọn rác gần thang máy tòa A, gọi mình số 0901234567 nhé!"
+    r1 = client.post(
+        "/agent/run",
+        json={"request_id": "req-p1", "session_id": "demo-resident-a", "ticket": t1},
+    )
+    assert r1.status_code == 200
+    d1 = client.get(f"/traces/{r1.json()['trace_id']}").json()
+    assert "0901234567" not in json.dumps(d1, ensure_ascii=False)
+
+    # Second tenant trace must NOT contain tenant 1's row inside state_before/state_after
+    r2 = client.post(
+        "/agent/run",
+        json={
+            "request_id": "req-p2",
+            "session_id": "demo-resident-b",
+            "ticket": examples["TK_0042"]["ticket"],
+        },
+    )
+    assert r2.status_code == 200
+    d2 = client.get(f"/traces/{r2.json()['trace_id']}").json()
+    tool_span = [s for s in d2["spans"] if s["step_type"] == "tool"][0]
+    assert tool_span["state_before"]["complaints"] == []
+    assert tool_span["state_after"]["complaints"] == []

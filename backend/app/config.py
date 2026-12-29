@@ -14,7 +14,6 @@ from dotenv import load_dotenv
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS_DIR = REPO_ROOT / "docs" / "contracts"
 DATASET_SCHEMA_PATH = CONTRACTS_DIR / "dataset.schema.json"
-SYSTEM_PROMPT_PATH = CONTRACTS_DIR / "system_prompt_v1.md"
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 PHONE_KEY_NAMES = frozenset({"phone"})
-PHONE_TOKEN_RE = re.compile(r"\bPHONE_DEMO_\w+\b")
+PHONE_TOKEN_RE = re.compile(
+    r"\bPHONE_[A-Za-z0-9_]+\b|(?<!\d)(?:\+84|84|0)(?:[\s.\-]?\d){8,10}(?!\d)"
+)
 
 
 def utc_now_iso() -> str:
@@ -452,7 +454,9 @@ class TraceStore:
                         "status": r["status"],
                         "decision": r["decision"],
                         "evaluation_result": r["evaluation_result"],
-                        "error": json.loads(r["error_json"]) if r["error_json"] else None,
+                        "error": _redact_value(json.loads(r["error_json"]), set())
+                        if r["error_json"]
+                        else None,
                     }
                     for r in rows
                 ]
