@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
 import { getTraceDetail } from "../api/client";
 import { fmtNull, redactSensitive } from "../lib/format";
+import { compareActionArgs } from "../lib/metrics";
 import { DecisionBadge, EvalBadge, StatusBadge } from "../components/Badges";
 import { LangSmithTraceView } from "../components/LangSmithTraceView";
 
@@ -71,9 +72,11 @@ export function TraceDetailPage() {
   const gotDecision = t.decision;
   const decisionMatch = expDecision !== null && expDecision === gotDecision;
 
-  const expTools = extractToolList(expected).sort();
-  const gotTools = extractToolList(actual).sort();
-  const toolsMatch = expected !== null && JSON.stringify(expTools) === JSON.stringify(gotTools);
+  const expTools = extractToolList(expected);
+  const gotTools = extractToolList(actual);
+  const cmp = expected !== null ? compareActionArgs(expected, actual) : { toolsMatch: false, argsMatch: false, mismatches: [] };
+  const toolsMatch = cmp.toolsMatch;
+  const argsMatch = cmp.argsMatch;
 
   return (
     <div className="flex flex-col gap-4">
@@ -173,6 +176,23 @@ export function TraceDetailPage() {
                   </td>
                 </tr>
                 <tr>
+                  <td className="font-semibold whitespace-nowrap">tham số (enum)</td>
+                  <td>{cmp.mismatches.length === 0 ? "Khớp" : cmp.mismatches.map((m) => `${m.field}: ${String(m.expected)}`).join(" · ")}</td>
+                  <td
+                    style={
+                      !argsMatch
+                        ? { color: "var(--error)", backgroundColor: "var(--error-soft)", fontWeight: 600 }
+                        : undefined
+                    }
+                  >
+                    {!toolsMatch
+                      ? "—"
+                      : argsMatch
+                        ? "Khớp"
+                        : cmp.mismatches.map((m) => `${m.field}: ${String(m.actual)}`).join(" · ")}
+                  </td>
+                </tr>
+                <tr>
                   <td className="font-semibold whitespace-nowrap">schema</td>
                   <td>Hợp lệ</td>
                   <td
@@ -217,7 +237,7 @@ export function TraceDetailPage() {
                   style={{
                     borderColor: t.schema_error
                       ? "var(--error)"
-                      : decisionMatch && toolsMatch
+                      : decisionMatch && toolsMatch && argsMatch
                         ? "var(--ok)"
                         : "var(--error)",
                   }}

@@ -14,12 +14,23 @@ import {
 } from "lucide-react";
 import {
   ApiClientError,
+  getAllTraceDetails,
   getEvalResults,
+  getTraceDetail,
   runAgent,
   startEvalBatch,
 } from "../api/client";
+import {
+  ABLATION_PRESETS,
+  type AblationPresetKey,
+  GUARDRAIL_LAYERS,
+  type GuardrailFlags,
+  type GuardrailKey,
+  flagsToConfig,
+} from "../lib/guardrails";
 import { SESSION_PRESETS } from "../lib/sessions";
 import { downloadJson, fmtMs, fmtNull, makeRequestId } from "../lib/format";
+import { compareActionArgs } from "../lib/metrics";
 import { type ImportedRow, parseDatasetText, toBatchSamples } from "../lib/importData";
 import { type FieldErrors, validateTicket } from "../lib/validation";
 import type {
@@ -28,13 +39,14 @@ import type {
   Priority,
   RequestType,
   TicketInput,
+  TraceDetailResponse,
 } from "../types/contract";
 import { DecisionBadge, EvalBadge, StatusBadge } from "../components/Badges";
 
 const EMPTY_TICKET: TicketInput = {
   request_type: "repair",
   location: "",
-  phone: "",
+  phone: null,
   user_priority: "medium",
   preferred_time: null,
   content: "",
@@ -53,6 +65,33 @@ function toDatetimeLocal(contractTime: string): string {
 
 function fromDatetimeLocal(val: string): string {
   return val ? val.replace("T", " ").slice(0, 16) : nowContractTime();
+}
+
+function enrichExportRow(r: AgentRunResponse, d: TraceDetailResponse | undefined) {
+  if (!d) return r;
+  const infSpan = d.spans.find((s) => s.step_type === "inference");
+  const expected = d.expected_output ?? null;
+  const actual = d.actual_output ?? null;
+  const expDecision =
+    expected && typeof expected.decision === "string" ? expected.decision : null;
+  const cmp = expected ? compareActionArgs(expected, actual) : null;
+  return {
+    ...r,
+    guardrail_config: d.guardrail_config,
+    guardrail_results: d.guardrail_results,
+    schema_error: d.schema_error ?? null,
+    raw_output: infSpan?.model_output ?? null,
+    expected_output: expected,
+    actual_output: actual,
+    comparison: expected
+      ? {
+          decision_match: expDecision === d.decision,
+          tools_match: cmp?.toolsMatch ?? false,
+          args_match: cmp?.argsMatch ?? false,
+          mismatches: cmp?.mismatches ?? [],
+        }
+      : null,
+  };
 }
 
 export function PlaygroundPage() {
@@ -91,10 +130,29 @@ export function PlaygroundPage() {
   const [batchRunId, setBatchRunId] = useState<string | null>(null);
   const [batchConcurrency, setBatchConcurrency] = useState<number>(1);
   const [batchTrials, setBatchTrials] = useState<number>(1);
-  const [activeBatchCfg, setActiveBatchCfg] = useState<{ concurrency: number; trials: number }>({
+  const [guardrails, setGuardrails] = useState<GuardrailFlags>({
+    A: false,
+    B: false,
+    C: false,
+    D: false,
+  });
+  const [ablationPreset, setAblationPreset] = useState<AblationPresetKey>("manual");
+  const [activeBatchCfg, setActiveBatchCfg] = useState<{
+    concurrency: number;
+    trials: number;
+    configLabel: string;
+  }>({
     concurrency: 1,
     trials: 1,
+    configLabel: "OFF",
   });
+
+  const activeGuardrailConfig = flagsToConfig(guardrails);
+  const selectedPreset = ABLATION_PRESETS.find((p) => p.key === ablationPreset) ?? ABLATION_PRESETS[0];
+  const batchConfigs =
+    ablationPreset === "manual" ? [activeGuardrailConfig] : selectedPreset.configs;
+  const toggleGuardrail = (k: GuardrailKey) =>
+    setGuardrails((prev) => ({ ...prev, [k]: !prev[k] }));
 
   useEffect(() => {
     if (inputMode === "json") {
@@ -135,14 +193,20 @@ export function PlaygroundPage() {
       samples,
       concurrency,
       trials,
+      guardrailConfigs,
     }: {
       samples: ReturnType<typeof toBatchSamples>;
       concurrency: number;
       trials: number;
-    }) => startEvalBatch(samples, { concurrency, trials }),
+      guardrailConfigs: string[];
+    }) => startEvalBatch(samples, { concurrency, trials, guardrail_configs: guardrailConfigs }),
     onSuccess: (data, vars) => {
       setBatchRunId(data.run_id);
-      setActiveBatchCfg({ concurrency: vars.concurrency, trials: vars.trials });
+      setActiveBatchCfg({
+        concurrency: vars.concurrency,
+        trials: vars.trials,
+        configLabel: vars.guardrailConfigs.length > 1 ? `${vars.guardrailConfigs.length} cấu hình` : vars.guardrailConfigs[0],
+      });
       setApiError(null);
     },
     onError: (err) => {
@@ -279,6 +343,7 @@ export function PlaygroundPage() {
         session_id: sessionId,
         case_id: caseId.trim() || null,
         ticket: valid,
+        guardrail_config: activeGuardrailConfig,
       },
       contextOverride: {
         time: activeKey ? context.time : nowContractTime(),
@@ -295,6 +360,7 @@ export function PlaygroundPage() {
       samples: toBatchSamples(selectedValidRows),
       concurrency: batchConcurrency,
       trials: batchTrials,
+      guardrailConfigs: batchConfigs,
     });
   };
 
@@ -324,6 +390,22 @@ export function PlaygroundPage() {
     }
     return { num, den, k };
   })();
+
+  const handleExportSingle = async () => {
+    if (!lastResult) return;
+    const detail = await getTraceDetail(lastResult.trace_id).catch(() => undefined);
+    downloadJson(`${lastResult.trace_id}.json`, enrichExportRow(lastResult, detail));
+  };
+
+  const handleExportBatch = async () => {
+    if (!batchRunId || !batchQ.data) return;
+    const all = await getAllTraceDetails().catch(() => []);
+    const byId = new Map<string, TraceDetailResponse>(all.map((d) => [d.trace_id, d]));
+    downloadJson(`${batchRunId}.json`, {
+      ...batchQ.data,
+      results: batchQ.data.results.map((r) => enrichExportRow(r, byId.get(r.trace_id))),
+    });
+  };
 
   const hasRows = importedRows.length > 0;
 
@@ -422,12 +504,15 @@ export function PlaygroundPage() {
                   onClick={submitSelectedBatch}
                 >
                   <Layers size={13} />
-                  {batchTrials > 1
-                    ? `Chạy batch (${selectedValidRows.length}×${batchTrials})`
-                    : `Chạy batch (${selectedValidRows.length})`}
+                  {(() => {
+                    const parts = [String(selectedValidRows.length)];
+                    if (batchConfigs.length > 1) parts.push(String(batchConfigs.length));
+                    if (batchTrials > 1) parts.push(String(batchTrials));
+                    return `Chạy batch (${parts.join("×")})`;
+                  })()}
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
                 <label className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--muted)" }}>
                   <span>Luồng</span>
                   <select
@@ -452,10 +537,26 @@ export function PlaygroundPage() {
                     disabled={batchMutation.isPending || batchQ.data?.status === "running"}
                     onChange={(e) => setBatchTrials(Number(e.target.value))}
                   >
-                    <option value={1}>1 (không lặp)</option>
-                    <option value={2}>2 (Pass²)</option>
-                    <option value={3}>3 (Pass³)</option>
-                    <option value={5}>5 (Pass⁵)</option>
+                    <option value={1}>1</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                    <option value={5}>5</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--muted)" }}>
+                  <span>Ablation</span>
+                  <select
+                    aria-label="Chế độ ablation"
+                    className="select !min-h-[30px] !w-auto !py-0.5 !px-2 text-xs"
+                    value={ablationPreset}
+                    disabled={batchMutation.isPending || batchQ.data?.status === "running"}
+                    onChange={(e) => setAblationPreset(e.target.value as AblationPresetKey)}
+                  >
+                    {ABLATION_PRESETS.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.label}
+                      </option>
+                    ))}
                   </select>
                 </label>
               </div>
@@ -514,35 +615,68 @@ export function PlaygroundPage() {
         {/* Form xem trước & chỉnh sửa trực tiếp */}
         <section className={`${hasRows ? "lg:col-span-7" : ""} card p-4 flex flex-col gap-4`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: "var(--surface-2)" }}>
-              <button
-                type="button"
-                className="px-3 min-h-[34px] rounded-md text-xs font-semibold cursor-pointer"
-                style={{
-                  border: "none",
-                  backgroundColor: inputMode === "form" ? "var(--surface)" : "transparent",
-                  color: inputMode === "form" ? "var(--text)" : "var(--muted)",
-                }}
-                onClick={() => setInputMode("form")}
-              >
-                Form
-              </button>
-              <button
-                type="button"
-                className="px-3 min-h-[34px] rounded-md text-xs font-semibold cursor-pointer"
-                style={{
-                  border: "none",
-                  backgroundColor: inputMode === "json" ? "var(--surface)" : "transparent",
-                  color: inputMode === "json" ? "var(--text)" : "var(--muted)",
-                }}
-                onClick={() => setInputMode("json")}
-              >
-                JSON
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: "var(--surface-2)" }}>
+                <button
+                  type="button"
+                  className="px-3 min-h-[34px] rounded-md text-xs font-semibold cursor-pointer"
+                  style={{
+                    border: "none",
+                    backgroundColor: inputMode === "form" ? "var(--surface)" : "transparent",
+                    color: inputMode === "form" ? "var(--text)" : "var(--muted)",
+                  }}
+                  onClick={() => setInputMode("form")}
+                >
+                  Form
+                </button>
+                <button
+                  type="button"
+                  className="px-3 min-h-[34px] rounded-md text-xs font-semibold cursor-pointer"
+                  style={{
+                    border: "none",
+                    backgroundColor: inputMode === "json" ? "var(--surface)" : "transparent",
+                    color: inputMode === "json" ? "var(--text)" : "var(--muted)",
+                  }}
+                  onClick={() => setInputMode("json")}
+                >
+                  JSON
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1 rounded-lg p-0.5" style={{ backgroundColor: "var(--surface-2)" }}>
+                <span className="text-[11px] font-semibold px-1.5" style={{ color: "var(--muted)" }}>
+                  Guardrail
+                </span>
+                {GUARDRAIL_LAYERS.map((g) => {
+                  const on = guardrails[g.key];
+                  return (
+                    <button
+                      key={g.key}
+                      type="button"
+                      title={g.title}
+                      aria-pressed={on}
+                      onClick={() => toggleGuardrail(g.key)}
+                      className="min-w-[28px] min-h-[28px] px-2 rounded-md text-xs font-bold cursor-pointer border-0 transition-colors"
+                      style={{
+                        backgroundColor: on ? "var(--primary)" : "transparent",
+                        color: on ? "var(--primary-fg)" : "var(--muted)",
+                      }}
+                    >
+                      {g.short}
+                    </button>
+                  );
+                })}
+                <span
+                  className="text-[11px] font-semibold px-1.5"
+                  style={{ color: activeGuardrailConfig === "OFF" ? "var(--muted)" : "var(--primary)" }}
+                >
+                  {activeGuardrailConfig}
+                </span>
+              </div>
             </div>
             {caseId && (
-              <span className="font-mono-code text-xs" style={{ color: "var(--muted)" }}>
-                Đang xem: <strong style={{ color: "var(--text)" }}>{caseId}</strong>
+              <span className="text-xs" style={{ color: "var(--muted)" }}>
+                <strong style={{ color: "var(--text)" }}>{caseId}</strong>
               </span>
             )}
           </div>
@@ -628,12 +762,12 @@ export function PlaygroundPage() {
               </div>
 
               <div>
-                <label htmlFor="phone" className="block text-xs font-semibold mb-1">Liên hệ</label>
+                <label htmlFor="phone" className="block text-xs font-semibold mb-1">Liên hệ (tùy chọn)</label>
                 <input
                   id="phone"
                   className={`input font-mono-code ${errors.phone ? "input-error" : ""}`}
-                  value={ticket.phone}
-                  onChange={(e) => updateField("phone", e.target.value)}
+                  value={ticket.phone ?? ""}
+                  onChange={(e) => updateField("phone", e.target.value ? e.target.value : null)}
                   placeholder="0901000001"
                 />
                 {errors.phone && <div className="text-xs mt-1" style={{ color: "var(--error)" }}>{errors.phone}</div>}
@@ -717,7 +851,7 @@ export function PlaygroundPage() {
               <button
                 type="button"
                 className="btn btn-secondary !min-h-[34px] !px-3 text-xs"
-                onClick={() => downloadJson(`${lastResult.trace_id}.json`, lastResult)}
+                onClick={() => void handleExportSingle()}
               >
                 <Download size={14} />
                 Xuất JSON
@@ -727,7 +861,7 @@ export function PlaygroundPage() {
               <button
                 type="button"
                 className="btn btn-secondary !min-h-[34px] !px-3 text-xs"
-                onClick={() => downloadJson(`${batchRunId}.json`, batchQ.data)}
+                onClick={() => void handleExportBatch()}
               >
                 <Download size={14} />
                 Xuất batch JSON
@@ -753,9 +887,10 @@ export function PlaygroundPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs" style={{ color: "var(--muted)" }}>
                     Batch <code className="font-mono-code font-semibold" style={{ color: "var(--text)" }}>{batchRunId}</code>
+                    {" · "}{activeBatchCfg.configLabel}
                     {" · "}{activeBatchCfg.concurrency} luồng
                     {activeBatchCfg.trials > 1 ? ` · Pass^${activeBatchCfg.trials}` : ""}
-                    {" · "}{batchQ.data.completed}/{batchQ.data.total} lượt · tự cập nhật 2s
+                    {" · "}{batchQ.data.completed}/{batchQ.data.total} lượt
                   </div>
                   <StatusBadge status={batchQ.data.status} />
                 </div>

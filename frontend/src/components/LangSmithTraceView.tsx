@@ -7,6 +7,7 @@ import {
   Cpu,
   FileCheck,
   MessageSquare,
+  Shield,
   ShieldCheck,
   Workflow,
   Wrench,
@@ -23,6 +24,12 @@ const STEP_STYLE: Record<StepType, { icon: React.ReactNode; color: string; bar: 
     color: "var(--primary)",
     bar: "var(--primary)",
     fallback: "agent_run",
+  },
+  guardrail: {
+    icon: <Shield size={14} />,
+    color: "#0284c7",
+    bar: "#0284c7",
+    fallback: "guardrail",
   },
   validate: {
     icon: <ShieldCheck size={14} />,
@@ -274,15 +281,17 @@ export function LangSmithTraceView({
           {tree.map(({ span, depth }) => {
             const meta = STEP_STYLE[span.step_type];
             const isInvalid = isInvalidValidateSpan(span);
+            const isBlocked = span.step_type === "guardrail" && span.metadata?.blocked === true;
+            const isModified = span.step_type === "guardrail" && span.metadata?.modified === true && !isBlocked;
             const isSelected = span.span_id === active.span_id;
             const offsetPct = Math.min(96, Math.max(0, ((span.offset_ms ?? 0) / maxMs) * 100));
             const widthPct = Math.max(2, Math.min(100 - offsetPct, ((span.duration_ms ?? 0) / maxMs) * 100));
             const title = span.label ?? (span.tool_name ? `tool: ${span.tool_name}` : meta.fallback);
-            const accentColor = isInvalid ? "var(--error)" : meta.color;
+            const accentColor = isInvalid || isBlocked ? "var(--error)" : isModified ? "var(--warn)" : meta.color;
             const barColor =
-              isInvalid || span.status === "failed"
+              isInvalid || isBlocked || span.status === "failed"
                 ? "var(--error)"
-                : span.status === "timeout"
+                : isModified || span.status === "timeout"
                   ? "var(--warn)"
                   : meta.bar;
 

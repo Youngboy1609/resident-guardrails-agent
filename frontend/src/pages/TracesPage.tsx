@@ -1,16 +1,17 @@
 import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, ChevronDown, ChevronLeft, ChevronRight, ListChecks, RefreshCw, Search, X } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronLeft, ChevronRight, GitCompare, ListChecks, RefreshCw, Search, X } from "lucide-react";
 import { getAllTraceDetails, getTraces } from "../api/client";
 import { fmtMs, fmtNull, fmtVietnamTime } from "../lib/format";
 import { computeRunSummaries, fmtRatio, getLatencyTier, getRatioTier, type MetricTier, type RatioMetric } from "../lib/metrics";
 import type { RunStatus, TraceDetailResponse, TraceListItem } from "../types/contract";
-import { DecisionBadge, EvalBadge, StatusBadge } from "../components/Badges";
+import { EvalBadge, StatusBadge } from "../components/Badges";
 import { MetricCard } from "../components/MetricCard";
+import { AblationCompare } from "../components/AblationCompare";
 
 const SINGLE_RUN_KEY = "__single__";
-type PageTab = "runs" | "details";
+type PageTab = "runs" | "details" | "compare";
 
 const TIER_PILL: Record<MetricTier, { fg: string; bg: string }> = {
   red: { fg: "var(--tier-red)", bg: "var(--tier-red-soft)" },
@@ -40,10 +41,13 @@ function ratioPct(m: RatioMetric): number | null {
 export function TracesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialRunId = searchParams.get("run_id") ?? "";
+  const rawTab = searchParams.get("tab");
   const initialTab: PageTab =
-    searchParams.get("tab") === "details" || (initialRunId && searchParams.get("tab") !== "runs")
-      ? "details"
-      : "runs";
+    rawTab === "compare"
+      ? "compare"
+      : rawTab === "details" || (initialRunId && rawTab !== "runs")
+        ? "details"
+        : "runs";
 
   const [activeTab, setActiveTab] = useState<PageTab>(initialTab);
   const [selectedRunKey, setSelectedRunKey] = useState<string>(initialRunId);
@@ -133,8 +137,8 @@ export function TracesPage() {
 
   function updateParams(tab: PageTab, nextRunId: string) {
     const next = new URLSearchParams();
-    if (tab === "details") next.set("tab", "details");
-    if (nextRunId.trim()) next.set("run_id", nextRunId.trim());
+    if (tab !== "runs") next.set("tab", tab);
+    if (nextRunId.trim() && tab !== "compare") next.set("run_id", nextRunId.trim());
     setSearchParams(next, { replace: true });
   }
 
@@ -237,6 +241,20 @@ export function TracesPage() {
             {total}
           </span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "compare"}
+          onClick={() => switchTab("compare")}
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold bg-transparent border-0 border-b-2 cursor-pointer transition-colors -mb-px"
+          style={{
+            borderBottomColor: activeTab === "compare" ? "var(--primary)" : "transparent",
+            color: activeTab === "compare" ? "var(--primary)" : "var(--muted)",
+          }}
+        >
+          <GitCompare size={16} />
+          So sánh
+        </button>
       </div>
 
       {/* TAB 1: KẾT QUẢ LẦN CHẠY */}
@@ -308,6 +326,14 @@ export function TracesPage() {
                                   style={{ color: isSelected ? "var(--primary)" : "var(--muted)" }}
                                 />
                                 {s.label}
+                                {s.guardrail_config && s.guardrail_config !== "OFF" && (
+                                  <span
+                                    className="text-[11px] font-semibold px-1.5 py-0.5 rounded"
+                                    style={{ backgroundColor: "var(--primary-soft)", color: "var(--primary)" }}
+                                  >
+                                    {s.guardrail_config}
+                                  </span>
+                                )}
                               </span>
                             </td>
                             <td className="text-xs tabular-nums whitespace-nowrap" style={{ color: "var(--muted)" }}>
@@ -572,26 +598,25 @@ export function TracesPage() {
                     <th>Thời điểm (VN)</th>
                     <th>Thời lượng</th>
                     <th>Trạng thái</th>
-                    <th>Quyết định</th>
                     <th>Đánh giá</th>
                   </tr>
                 </thead>
                 <tbody>
                   {isDetailLoading ? (
                     <tr>
-                      <td colSpan={9} className="text-center py-10" style={{ color: "var(--muted)" }}>
+                      <td colSpan={8} className="text-center py-10" style={{ color: "var(--muted)" }}>
                         Đang tải…
                       </td>
                     </tr>
                   ) : isDetailError ? (
                     <tr>
-                      <td colSpan={9} className="text-center py-10" style={{ color: "var(--error)" }}>
+                      <td colSpan={8} className="text-center py-10" style={{ color: "var(--error)" }}>
                         Không tải được danh sách trace.
                       </td>
                     </tr>
                   ) : displayedItems.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="text-center py-10" style={{ color: "var(--muted)" }}>
+                      <td colSpan={8} className="text-center py-10" style={{ color: "var(--muted)" }}>
                         Không có trace phù hợp.
                       </td>
                     </tr>
@@ -617,7 +642,6 @@ export function TracesPage() {
                         </td>
                         <td className="font-mono-code whitespace-nowrap">{fmtMs(item.duration_ms)}</td>
                         <td><StatusBadge status={item.status} /></td>
-                        <td><DecisionBadge decision={item.decision} /></td>
                         <td><EvalBadge result={item.evaluation_result} /></td>
                       </tr>
                     ))
@@ -655,6 +679,13 @@ export function TracesPage() {
               </div>
             </div>
           </div>
+        </section>
+      )}
+
+      {/* TAB 3: SO SÁNH ABLATION */}
+      {activeTab === "compare" && (
+        <section role="tabpanel" aria-label="So sánh ablation">
+          <AblationCompare summaries={summaries} />
         </section>
       )}
     </div>
