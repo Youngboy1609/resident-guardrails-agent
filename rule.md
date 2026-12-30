@@ -5,7 +5,9 @@ Hồ Trọng Nghĩa (leader) phụ trách backend, thực thi công cụ, trace 
 ## Phối hợp qua Git
 
 - Cập nhật main bằng git pull --ff-only khi working tree sạch. Tạo nhánh theo việc, ví dụ feature/ticket-api, feature/trace-ui hoặc docs/pilot-labels.
-- Mỗi PR mô tả thay đổi, cách chạy lại, kết quả và phần còn thiếu. Người còn lại rà các thay đổi chạm cả hai phía trước khi merge.
+- **Bắt buộc có PR description đầy đủ (không để trống)**: dùng [mẫu PR](.github/pull_request_template.md) gồm đủ 4 mục: (1) Tóm tắt thay đổi và phạm vi file, (2) Cách chạy lại, (3) Kết quả kiểm thử (kèm số lượng pass/fail hoặc phần chưa chạy được), (4) Phần còn thiếu / điểm cần người còn lại đối chiếu. Người còn lại rà các thay đổi chạm cả hai phía trước khi merge.
+- **Chia nhỏ commit và kiểm soát độ lớn PR**: chia commit theo từng khối việc logic (cấu hình/khung, logic/API, giao diện, test, tài liệu), không dồn toàn bộ tính năng lớn vào 1 commit hàng nghìn dòng. Giữ diff mã nguồn gọn để dễ review (không tính lockfile tự sinh như `package-lock.json`); nếu tính năng lớn thì tách thành nhiều PR nhỏ theo bước.
+- **Tự rà trước khi mở PR**: chạy `git status` và `git diff --stat`, đảm bảo chỉ chứa file trong phạm vi phụ trách và không lọt `.env`, khóa, endpoint riêng, `runs/`, `traces/` hoặc `node_modules/`.
 - Liêm quản lý giao diện và dữ liệu gốc. Nghĩa quản lý schema API. Khi đổi trường, cập nhật [hợp đồng chung](docs/DESIGN_SYSTEM.md), ví dụ và nơi sử dụng trong cùng PR hoặc thống nhất thứ tự ghép trước.
 - Chia lô kiểm duyệt theo case_id. Mỗi mẫu có một người sửa tại một thời điểm. Ghi lý do khi đổi nhãn.
 
