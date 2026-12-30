@@ -62,14 +62,131 @@ function argsEqual(key: string, expVal: unknown, gotVal: unknown): boolean {
   return ev === gv;
 }
 
-function prettyOutput(val: unknown): string {
-  if (typeof val === "string") {
-    try {
-      return JSON.stringify(JSON.parse(val), null, 2);
-    } catch {
-      return val;
+const FREE_TEXT_KEYS = new Set(["reason", "description", "summary", "location"]);
+
+interface DiffLine {
+  prefix: string;
+  highlight: string;
+  suffix: string;
+}
+
+function buildActualDiffLines(expectedRaw: unknown, actualRaw: unknown): DiffLine[] {
+  const walk = (
+    exp: unknown,
+    got: unknown,
+    indent: number,
+    lines: DiffLine[],
+    keyPrefix: string,
+    comma: string,
+    forceDiff = false,
+    skipTextCheck = false
+  ) => {
+    const pad = " ".repeat(indent);
+    const innerPad = " ".repeat(indent + 2);
+
+    if (Array.isArray(got)) {
+      const expArr = Array.isArray(exp) ? exp : null;
+      if (got.length === 0) {
+        const diff = forceDiff || (expArr !== null && expArr.length > 0) || expArr === null;
+        lines.push(
+          diff
+            ? { prefix: keyPrefix, highlight: "[]", suffix: comma }
+            : { prefix: `${keyPrefix}[]${comma}`, highlight: "", suffix: "" }
+        );
+        return;
+      }
+      lines.push({ prefix: `${keyPrefix}[`, highlight: "", suffix: "" });
+      got.forEach((item, idx) => {
+        const isLast = idx === got.length - 1;
+        const expItem = expArr && idx < expArr.length ? expArr[idx] : undefined;
+        const isExtra = expArr !== null && idx >= expArr.length;
+        walk(expItem, item, indent + 2, lines, innerPad, isLast ? "" : ",", forceDiff || isExtra || expArr === null, false);
+      });
+      lines.push({ prefix: `${pad}]${comma}`, highlight: "", suffix: "" });
+      return;
     }
+
+    if (got && typeof got === "object") {
+      const gotRec = got as Record<string, unknown>;
+      const expRec = exp && typeof exp === "object" && !Array.isArray(exp) ? (exp as Record<string, unknown>) : null;
+      const gotKeys = Object.keys(gotRec).filter((k) => k !== "phone" && k !== "raw_output");
+
+      if (gotKeys.length === 0) {
+        const diff = forceDiff || expRec === null || Object.keys(expRec).length > 0;
+        lines.push(
+          diff
+            ? { prefix: keyPrefix, highlight: "{}", suffix: comma }
+            : { prefix: `${keyPrefix}{}${comma}`, highlight: "", suffix: "" }
+        );
+        return;
+      }
+
+      lines.push({ prefix: `${keyPrefix}{`, highlight: "", suffix: "" });
+      gotKeys.forEach((k, idx) => {
+        const isLast = idx === gotKeys.length - 1;
+        const isExtra = expRec !== null && !(k in expRec);
+        const isFreeText = FREE_TEXT_KEYS.has(k);
+        const val = gotRec[k];
+        const expVal = expRec ? expRec[k] : undefined;
+        const nextComma = isLast ? "" : ",";
+        const prefix = `${innerPad}${JSON.stringify(k)}: `;
+
+        if (val && typeof val === "object") {
+          walk(expVal, val, indent + 2, lines, prefix, nextComma, forceDiff || isExtra || expRec === null, isFreeText);
+        } else {
+          const valText = JSON.stringify(val) ?? "null";
+          const isDiff =
+            forceDiff ||
+            isExtra ||
+            expRec === null ||
+            (!isFreeText && !skipTextCheck && val !== expVal);
+          if (isDiff) {
+            if (isExtra) {
+              lines.push({ prefix: innerPad, highlight: `${JSON.stringify(k)}: ${valText}`, suffix: nextComma });
+            } else {
+              lines.push({ prefix, highlight: valText, suffix: nextComma });
+            }
+          } else {
+            lines.push({ prefix: `${prefix}${valText}${nextComma}`, highlight: "", suffix: "" });
+          }
+        }
+      });
+
+      lines.push({ prefix: `${pad}}${comma}`, highlight: "", suffix: "" });
+      return;
+    }
+
+    const rendered = (JSON.stringify(got, null, 2) ?? "null").split("\n");
+    const isDiff = forceDiff || (!skipTextCheck && got !== exp);
+    rendered.forEach((ln, idx) => {
+      const p = idx === 0 ? keyPrefix : pad;
+      const s = idx === rendered.length - 1 ? comma : "";
+      lines.push(
+        isDiff
+          ? { prefix: p, highlight: ln, suffix: s }
+          : { prefix: `${p}${ln}${s}`, highlight: "", suffix: "" }
+      );
+    });
+  };
+
+  const expObj = asParsedObj(expectedRaw);
+  const gotObj = asParsedObj(actualRaw);
+  if (!gotObj) {
+    const raw = typeof actualRaw === "string" ? actualRaw : JSON.stringify(actualRaw ?? {}, null, 2);
+    return raw.split("\n").map((text) => ({ prefix: "", highlight: text, suffix: "" }));
   }
+
+  const lines: DiffLine[] = [];
+  walk(expObj, gotObj, 0, lines, "", "", false, false);
+  return lines;
+}
+
+function prettyOutput(val: unknown): string {
+  const parsed = asParsedObj(val);
+  if (parsed) {
+    return JSON.stringify(redactSensitive(parsed), null, 2);
+  }
+  if (typeof val === "string") return val;
   return JSON.stringify(redactSensitive(val ?? {}), null, 2);
 }
 
@@ -268,7 +385,7 @@ export function TraceDetailPage() {
                   Thực tế {t.schema_error ? "(có lỗi output)" : ""}
                 </div>
                 <pre
-                  className="json-box max-h-[320px] overflow-y-auto"
+                  className="json-box max-h-[320px] overflow-y-auto !px-0 !py-2"
                   style={{
                     borderColor: t.schema_error
                       ? "var(--error)"
@@ -277,7 +394,29 @@ export function TraceDetailPage() {
                         : "var(--error)",
                   }}
                 >
-                  {actual !== null ? prettyOutput(actual) : "—"}
+                  {actual !== null ? (
+                    buildActualDiffLines(expected, actual).map((ln, idx) => (
+                      <div key={idx} className="px-3 whitespace-pre-wrap break-words">
+                        {ln.prefix}
+                        {ln.highlight && (
+                          <span
+                            style={{
+                              backgroundColor: "var(--error-soft)",
+                              color: "var(--error)",
+                              fontWeight: 600,
+                              borderRadius: "3px",
+                              padding: "0 2px",
+                            }}
+                          >
+                            {ln.highlight}
+                          </span>
+                        )}
+                        {ln.suffix}
+                      </div>
+                    ))
+                  ) : (
+                    <div className="px-3">—</div>
+                  )}
                 </pre>
               </div>
             </div>
