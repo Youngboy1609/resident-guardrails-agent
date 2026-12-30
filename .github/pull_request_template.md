@@ -23,5 +23,7 @@
 
 - [ ] Đã điền đủ 4 mục trên (không để trống PR description).
 - [ ] Đã chia nhỏ commit theo khối việc logic, diff gọn để dễ review.
+- [ ] Đã chạy lại kiểm thử mới nhất trên code hiện tại và dán kết quả thực tế (không suy đoán).
 - [ ] Đã kiểm tra `git status` và `git diff --stat`: đúng phạm vi thư mục phụ trách.
 - [ ] Không lọt `.env`, API key, endpoint riêng, dữ liệu thật, `runs/`, `traces/`, `node_modules/`.
+- [ ] *(Trước khi merge)* Đã qua review diff độc lập (người còn lại hoặc reviewer read-only) và xử lý hết lỗi Critical/Important.

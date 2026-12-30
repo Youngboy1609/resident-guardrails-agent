@@ -11,3 +11,13 @@
 7. Khi commit và mở PR, tuân thủ quy tắc trong [rule.md](rule.md): chia nhỏ commit theo khối việc logic (không gom một commit hàng nghìn dòng), tự kiểm tra `git status` / `git diff --stat` để giữ đúng phạm vi và tránh lọt bí mật, đồng thời **luôn điền đầy đủ PR description** theo [mẫu PR](.github/pull_request_template.md) (không tạo PR trống mô tả).
 
 Nếu hai tài liệu mâu thuẫn, chỉ rõ điểm khác biệt để nhóm chốt. Dùng cùng schema cho mọi cấu hình. Kiểm thử rollback khi hành động thứ hai lỗi, HITL chờ duyệt, ask không ghi và reject chỉ ghi log.
+
+## Quy trình bắt buộc cho coding agent
+
+Áp dụng đầy đủ 5 cổng quy trình trong [rule.md](rule.md):
+
+- [ ] **Thiết kế & Nhánh**: Làm rõ điểm mơ hồ lớn trước khi code; làm trên nhánh riêng, không sửa trực tiếp trên `main`.
+- [ ] **TDD & Root-Cause**: Viết test tái hiện lỗi/hành vi và thấy **Red** trước khi sửa để **Green** (sau đó mới refactor). Điều tra nguyên nhân gốc trước khi vá; dừng và trao đổi nếu **≥ 3 lần** vá không dứt điểm.
+- [ ] **Verification Before Completion**: Chạy lại trọn bộ lệnh kiểm tra ngay trên thay đổi hiện tại, đọc full output + exit code trước mọi tuyên bố hoàn tất/pass.
+- [ ] **Independent Code Review**: Yêu cầu review độc lập trên `git diff BASE..HEAD` trước khi merge vào `main`; sửa hết **Critical** và **Important**, chạy lại verify rồi mới đề nghị merge.
+- [ ] **Cổng phê duyệt Git**: Tách commit logic, điền đủ [mẫu PR](.github/pull_request_template.md), **chỉ push/merge khi được người dùng xác nhận rõ ràng**.
