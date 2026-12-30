@@ -2,6 +2,18 @@
 
 Hồ Trọng Nghĩa (leader) phụ trách backend, thực thi công cụ, trace và eval. Nguyễn Thanh Liêm phụ trách hosting, frontend, sinh và rà dữ liệu. Nghĩa tham gia rà mẫu từ ngày 4 sau khi backend chạy trọn luồng.
 
+## Quy trình phát triển chuẩn
+
+Áp dụng 5 cổng kiểm soát (rút từ bộ Superpowers: `brainstorming`, `executing-plans`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `requesting-code-review`):
+
+1. **Thiết kế & Nhánh làm việc**: Khi yêu cầu, UX hoặc kiến trúc còn điểm mơ hồ ảnh hưởng đáng kể đến kết quả, thống nhất phương án trước khi viết mã (bỏ qua nghi thức cho sửa lỗi nhỏ/rõ phạm vi). Không code trực tiếp trên `main`; luôn tạo nhánh theo việc.
+2. **TDD & Gỡ lỗi từ nguyên nhân gốc**:
+   - Với tính năng mới hoặc sửa lỗi hành vi: viết test tái hiện thất bại trước (**Red → Green → Refactor**). Không xem test viết sau mã là đủ bằng chứng nếu chưa chứng kiến nó bắt được lỗi.
+   - Khi có lỗi/test fail/hành vi bất thường: điều tra **root cause** (đọc trọn thông báo lỗi, tái hiện ổn định, kiểm tra thay đổi gần đây, truy luồng dữ liệu) trước khi đề xuất bản vá. Nếu đã thử sửa **≥ 3 lần** không dứt điểm thì dừng lại rà lại kiến trúc hoặc hợp đồng thay vì vá tiếp.
+3. **Xác minh trước khi kết luận (*Evidence Before Claims*)**: Không tuyên bố "xong", "pass", "đã sửa" hay mở PR nếu chưa chạy **lệnh kiểm tra đầy đủ mới nhất** ngay trên code hiện tại và đọc trọn output + exit code. Luôn ghi rõ tử số/mẫu số, warning/lỗi kỹ thuật, và phân biệt rõ mock vs runtime thật.
+4. **Review độc lập bắt buộc trước khi merge**: Mọi PR trước khi merge vào `main` đều phải qua review diff độc lập (thành viên còn lại hoặc reviewer read-only chỉ đọc `git diff BASE..HEAD` và yêu cầu). Bắt buộc xử lý hết **Critical** và **Important** (và xác minh lại) trước khi merge; không tự bỏ qua lỗi vì "sửa nhanh".
+5. **Cổng phê duyệt Git**: Chia nhỏ commit theo khối việc logic, điền đủ [mẫu PR](.github/pull_request_template.md), và **không tự ý push hoặc merge vào `main` khi chưa có xác nhận rõ ràng** (đặc biệt không gộp bước mở PR và merge PR vào cùng một lượt khi chưa được review/phê duyệt).
+
 ## Phối hợp qua Git
 
 - Cập nhật main bằng git pull --ff-only khi working tree sạch. Tạo nhánh theo việc, ví dụ feature/ticket-api, feature/trace-ui hoặc docs/pilot-labels.
