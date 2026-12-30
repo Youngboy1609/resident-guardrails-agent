@@ -6,7 +6,12 @@ export const ticketSchema = z.object({
     errorMap: () => ({ message: "Chọn loại yêu cầu hợp lệ" }),
   }),
   location: z.string().trim().min(1, "Bắt buộc nhập vị trí"),
-  phone: z.string().trim().min(1, "Bắt buộc nhập mã liên hệ giả lập"),
+  phone: z
+    .string()
+    .trim()
+    .nullable()
+    .optional()
+    .transform((v) => (v === null || v === undefined || v === "" ? null : v)),
   user_priority: z.enum(["low", "medium", "high", "urgent"], {
     errorMap: () => ({ message: "Chọn mức ưu tiên hợp lệ" }),
   }),

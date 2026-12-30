@@ -632,8 +632,8 @@ export function PlaygroundPage() {
                 <input
                   id="phone"
                   className={`input font-mono-code ${errors.phone ? "input-error" : ""}`}
-                  value={ticket.phone}
-                  onChange={(e) => updateField("phone", e.target.value)}
+                  value={ticket.phone ?? ""}
+                  onChange={(e) => updateField("phone", e.target.value || null)}
                   placeholder="0901000001"
                 />
                 {errors.phone && <div className="text-xs mt-1" style={{ color: "var(--error)" }}>{errors.phone}</div>}
