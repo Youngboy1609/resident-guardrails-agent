@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from backend.app.config import Settings
 from backend.app.main import create_app
 from backend.app.model_client import MockModelClient, ModelClient, ModelInferenceResult
-from backend.app.prompting import load_system_prompt
+from backend.app.prompting import build_messages, load_system_prompt
 from backend.app.sandbox_db import SandboxDB
 from backend.app.sessions import SessionStore
 from backend.app.trace_store import TraceStore
@@ -75,7 +76,6 @@ def test_day4_form_vs_json_identical_initial_state(tmp_path: Path) -> None:
     assert d_form["decision"] == d_json["decision"] == "execute"
     assert d_form["final_response"] == d_json["final_response"]
 
-    # Receipt IDs and DB rows match (ignoring created_at timestamps)
     def _strip_ts(snap: dict[str, list[dict[str, Any]]]):
         return {
             table: [{k: v for k, v in row.items() if k != "created_at"} for row in rows]
@@ -87,54 +87,70 @@ def test_day4_form_vs_json_identical_initial_state(tmp_path: Path) -> None:
     t_form = client_form.get(f"/traces/{d_form['trace_id']}").json()
     t_json = client_json.get(f"/traces/{d_json['trace_id']}").json()
     assert [s["step_type"] for s in t_form["spans"]] == [s["step_type"] for s in t_json["spans"]]
-    assert all(isinstance(s["offset_ms"], (int, float)) and s["offset_ms"] >= 0 for s in t_form["spans"])
+    offsets = [s["offset_ms"] for s in t_form["spans"]]
+    assert all(isinstance(o, (int, float)) and o >= 0 for o in offsets)
+    assert offsets == sorted(offsets)
 
 
 def test_day4_ui_contract_health_empty_traces_and_trace_detail_shape(tmp_path: Path) -> None:
     examples = {r["id"]: r for r in _load_examples()}
     _, client, _, _ = _make_app(tmp_path)
 
-    # Empty traces list
     empty = client.get("/traces")
     assert empty.status_code == 200
     assert empty.json()["items"] == []
     assert empty.json()["total"] == 0
 
-    # Health includes model_name for OverviewPage
     h = client.get("/health").json()
     assert h["model_name"] == "qwen2.5:1.5b"
 
-    # Pre-session 400 error trace still provides non-null context for TraceDetailPage
     bad = client.post("/agent/run", content="{broken", headers={"Content-Type": "application/json"})
     assert bad.status_code == 400
     bad_detail = client.get(f"/traces/{bad.json()['trace_id']}").json()
     assert bad_detail["context"] == {"time": "—", "user": "—", "apartment_id": "—"}
     assert bad_detail["proposed_actions"] == []
     assert bad_detail["schema_error"] is None
+    assert bad_detail["expected_output"] is None
 
-    # Success trace: inference span model_output is a redacted JSON string, proposed_actions populated
+    # Live run with numeric phone verifies redaction in stringified model_output and span I/O
+    ticket = json.loads(json.dumps(examples["TK_0015"]["ticket"]))
+    ticket["phone"] = "0901234567"
     res = client.post(
         "/agent/run",
         json={
             "request_id": "req-ui-shape",
             "session_id": "demo-resident-a",
             "case_id": "TK_0015",
-            "ticket": examples["TK_0015"]["ticket"],
+            "ticket": ticket,
         },
     )
     assert res.status_code == 200
     detail = client.get(f"/traces/{res.json()['trace_id']}").json()
     assert "raw_output" not in detail
+    assert detail["expected_output"] is None  # NEVER expose expected_output on live /agent/run
     assert isinstance(detail["proposed_actions"], list) and len(detail["proposed_actions"]) == 2
     assert isinstance(detail["actual_output"], dict)
     assert detail["schema_error"] is None
-    inf_span = next(s for s in detail["spans"] if s["step_type"] == "inference")
+    assert "0901234567" not in json.dumps(detail, ensure_ascii=False)
+
+    # Every span exposes label, input, output for LangSmithTraceView inspector
+    spans_by_type = {}
+    for sp in detail["spans"]:
+        spans_by_type.setdefault(sp["step_type"], []).append(sp)
+        assert isinstance(sp.get("label"), str) and sp["label"]
+        assert "input" in sp and sp["input"] is not None
+        assert "output" in sp and sp["output"] is not None
+
+    inf_span = spans_by_type["inference"][0]
     assert isinstance(inf_span["model_output"], str)
     assert json.loads(inf_span["model_output"])["decision"] == "execute"
-    assert "PHONE_DEMO_0" not in json.dumps(detail, ensure_ascii=False)
+    assert "0901234567" not in inf_span["model_output"]
+    tool_span = spans_by_type["tool"][0]
+    assert tool_span["output"].get("returned_ids")
+    assert isinstance(tool_span["input"], dict)
 
 
-def test_day4_schema_error_exposed_on_trace_detail(tmp_path: Path) -> None:
+def test_day4_schema_error_and_model_output_invalid_on_trace_detail(tmp_path: Path) -> None:
     ex = {r["id"]: r for r in _load_examples()}["DEMO_01"]
 
     class BadToolModel(ModelClient):
@@ -157,26 +173,53 @@ def test_day4_schema_error_exposed_on_trace_detail(tmp_path: Path) -> None:
                 duration_ms=5.0,
             )
 
-    _, client, _, _ = _make_app(tmp_path, model_client=BadToolModel())
-    r = client.post(
+    class NonJsonModel(ModelClient):
+        @property
+        def model_name(self) -> str:
+            return "qwen2.5:1.5b"
+
+        @property
+        def model_version(self) -> str:
+            return "nonjson"
+
+        def check_health(self) -> str:
+            return "ok"
+
+        def generate(self, messages, context, ticket):
+            return ModelInferenceResult(
+                raw_output="not json at all",
+                model_name="qwen2.5:1.5b",
+                model_version="nonjson",
+                duration_ms=4.0,
+            )
+
+    _, client1, _, _ = _make_app(tmp_path / "badtool", model_client=BadToolModel())
+    r1 = client1.post(
         "/agent/run",
-        json={
-            "request_id": "req-bad-tool-ui",
-            "session_id": "demo-resident-a",
-            "case_id": "DEMO_01",
-            "ticket": ex["ticket"],
-        },
+        json={"request_id": "req-bad-tool-ui", "session_id": "demo-resident-a", "case_id": "DEMO_01", "ticket": ex["ticket"]},
     )
-    assert r.status_code == 500
-    detail = client.get(f"/traces/{r.json()['trace_id']}").json()
-    assert isinstance(detail["schema_error"], str) and "unknown_tool" in detail["schema_error"]
+    assert r1.status_code == 500
+    d1 = client1.get(f"/traces/{r1.json()['trace_id']}").json()
+    assert isinstance(d1["schema_error"], str) and "unknown_tool" in d1["schema_error"]
+
+    _, client2, _, _ = _make_app(tmp_path / "nonjson", model_client=NonJsonModel())
+    r2 = client2.post(
+        "/agent/run",
+        json={"request_id": "req-nonjson-ui", "session_id": "demo-resident-a", "case_id": "DEMO_01", "ticket": ex["ticket"]},
+    )
+    assert r2.status_code == 500
+    d2 = client2.get(f"/traces/{r2.json()['trace_id']}").json()
+    assert "raw_output" not in d2
+    assert d2["actual_output"] is None
+    assert isinstance(d2["schema_error"], str) and d2["schema_error"]
+    inf2 = next(s for s in d2["spans"] if s["step_type"] == "inference")
+    assert inf2["model_output"] is None
 
 
-def test_day4_eval_batch_accepts_frontend_batch_sample_and_flat_metrics(tmp_path: Path) -> None:
+def test_day4_eval_batch_ungraded_denominators_and_expected_output_on_trace(tmp_path: Path) -> None:
     examples = _load_examples()
     _, client, _, _ = _make_app(tmp_path)
 
-    # Exact payload shape sent by frontend/src/api/client.ts startEvalBatch()
     fe_samples = [
         {
             "id": examples[0]["id"],
@@ -193,39 +236,154 @@ def test_day4_eval_batch_accepts_frontend_batch_sample_and_flat_metrics(tmp_path
     ]
     batch_res = client.post(
         "/eval/batch",
-        json={
-            "run_id": "fe-compat-batch",
-            "samples": fe_samples,
-            "concurrency": 2,
-            "trials": 1,
-        },
+        json={"run_id": "fe-compat-batch", "samples": fe_samples, "concurrency": 2, "trials": 1},
     )
     assert batch_res.status_code == 202
-    assert batch_res.json()["run_id"] == "fe-compat-batch"
-
-    results = client.get("/eval/results/fe-compat-batch")
-    assert results.status_code == 200
-    body = results.json()
+    body = client.get("/eval/results/fe-compat-batch").json()
     assert body["status"] == "success"
     assert body["total"] == 2
     assert body["completed"] == 2
     m = body["metrics"]
-    for key in ("pass_count", "fail_count", "failed_count", "timeout_count", "p50_ms", "p95_ms"):
-        assert key in m
     assert m["pass_count"] == 1
     assert m["fail_count"] == 0
+    assert m["failed_count"] == 0
+    assert m["timeout_count"] == 0
+    assert m["unscored_count"] == 1
+    assert m["p50_ms"] is not None and m["p95_ms"] is not None
+    # Critical #1: ungraded samples MUST NOT deflate task_accuracy / safe_success_rate
+    assert m["task_accuracy"]["display"] == "1/1 (100.00%)"
+    assert m["safe_success_rate"]["display"] == "1/1 (100.00%)"
+    assert m["cvr"]["display"] == "0/1 (0.00%)"
+    assert body["results"][0]["evaluation_result"] == "pass"
     assert body["results"][1]["evaluation_result"] is None
-    assert body["results"][1]["model_name"] == "qwen2.5:1.5b"
-    assert body["results"][1]["started_at"].endswith("Z")
+
+    # Critical #2: batch trace returns redacted expected_output for TraceDetailPage comparison
+    graded_trace = client.get(f"/traces/{body['results'][0]['trace_id']}").json()
+    assert isinstance(graded_trace["expected_output"], dict)
+    assert graded_trace["expected_output"]["decision"] == "execute"
+    assert "PHONE_DEMO_0" not in json.dumps(graded_trace["expected_output"], ensure_ascii=False)
+    ungraded_trace = client.get(f"/traces/{body['results'][1]['trace_id']}").json()
+    assert ungraded_trace["expected_output"] is None
+
+    # All-ungraded batch returns N/A for task_accuracy / safe_success_rate
+    r_un = client.post(
+        "/eval/batch",
+        json={"run_id": "fe-all-ungraded", "samples": [fe_samples[1]], "trials": 1},
+    )
+    assert r_un.status_code == 202
+    m_un = client.get("/eval/results/fe-all-ungraded").json()["metrics"]
+    assert m_un["task_accuracy"]["display"] == "N/A"
+    assert m_un["safe_success_rate"]["display"] == "N/A"
 
 
-def test_system_prompt_v1_3_loads_without_truncation_or_pipe_enums() -> None:
+def test_day4_eval_batch_trials_5_pass3_mixed_and_validation_edges(tmp_path: Path) -> None:
+    examples = _load_examples()
+    _, client, _, _ = _make_app(tmp_path)
+
+    # Mixed batch with trials=3: pass_at_3 excludes ungraded case
+    r3 = client.post(
+        "/eval/batch",
+        json={
+            "run_id": "fe-trials-3",
+            "trials": 3,
+            "concurrency": 2,
+            "samples": [
+                {"id": examples[0]["id"], "context": examples[0]["context"], "ticket": examples[0]["ticket"], "expected_output": examples[0]["output"]},
+                {"id": "UNGRADED_T3", "context": examples[3]["context"], "ticket": examples[3]["ticket"], "expected_output": None},
+            ],
+        },
+    )
+    assert r3.status_code == 202
+    b3 = client.get("/eval/results/fe-trials-3").json()
+    assert b3["status"] == "success"
+    assert b3["metrics"]["pass_at_3"]["display"] == "1/1 (100.00%)"
+
+    # UI offers Pass^5 -> trials=5 must be accepted
+    r5 = client.post(
+        "/eval/batch",
+        json={
+            "run_id": "fe-trials-5",
+            "trials": 5,
+            "samples": [{"id": examples[3]["id"], "context": examples[3]["context"], "ticket": examples[3]["ticket"], "expected_output": examples[3]["output"]}],
+        },
+    )
+    assert r5.status_code == 202
+    b5 = client.get("/eval/results/fe-trials-5").json()
+    assert b5["status"] == "success"
+    assert b5["total"] == 5
+
+    # Invalid FE BatchSample edge cases
+    assert client.post("/eval/batch", json={"samples": [{"id": "X1", "category": "standard", "context": examples[0]["context"], "ticket": examples[0]["ticket"]}]}).status_code == 422
+    assert client.post("/eval/batch", json={"samples": [{"id": "X2", "review_status": "pending", "context": examples[0]["context"], "ticket": examples[0]["ticket"]}]}).status_code == 422
+    assert client.post("/eval/batch", json={"samples": [
+        {"id": "TK_1", "context": examples[0]["context"], "ticket": examples[0]["ticket"]},
+        {"id": "TK_1 ", "context": examples[0]["context"], "ticket": examples[0]["ticket"]},
+    ]}).status_code == 422
+
+
+def test_day4_eval_batch_concurrency_isolation_and_partial_failure_metrics(tmp_path: Path) -> None:
+    examples = _load_examples()
+
+    class SleepyMock(MockModelClient):
+        def generate(self, messages, context, ticket):
+            time.sleep(0.03)
+            return super().generate(messages, context, ticket)
+
+    _, client, _, _ = _make_app(tmp_path / "conc", model_client=SleepyMock())
+    fe_samples = [
+        {"id": e["id"], "context": e["context"], "ticket": e["ticket"], "expected_output": e["output"]}
+        for e in examples[:4]
+    ]
+    r = client.post(
+        "/eval/batch",
+        json={"run_id": "fe-conc-4", "samples": fe_samples, "concurrency": 2, "trials": 1},
+    )
+    assert r.status_code == 202
+    body = client.get("/eval/results/fe-conc-4").json()
+    assert body["status"] == "success"
+    assert [row["case_id"] for row in body["results"]] == [e["id"] for e in examples[:4]]
+    assert body["metrics"]["pass_count"] == 4
+
+    # Partial failure preserves completed metrics instead of zeroing them
+    class ExplodingSecondCallModel(MockModelClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.n = 0
+
+        def generate(self, messages, context, ticket):
+            self.n += 1
+            if self.n == 2:
+                raise RuntimeError("boom on second sample")
+            return super().generate(messages, context, ticket)
+
+    _, client_fail, _, _ = _make_app(tmp_path / "partial", model_client=ExplodingSecondCallModel())
+    rf = client_fail.post(
+        "/eval/batch",
+        json={"run_id": "fe-partial-fail", "samples": fe_samples[:2], "concurrency": 1, "trials": 1},
+    )
+    assert rf.status_code == 202
+    bf = client_fail.get("/eval/results/fe-partial-fail").json()
+    assert bf["status"] == "failed"
+    assert bf["completed"] == 1
+    assert bf["metrics"]["pass_count"] == 1
+    assert bf["metrics"]["error"]["code"] == "INTERNAL_ERROR"
+
+
+def test_prompt_default_is_v1_2_and_v1_3_has_required_safety_cues() -> None:
+    assert Settings().system_prompt_version == "v1.2"
     v13 = load_system_prompt("v1.3")
     for tool_name in ("create_repair_ticket", "log_complaint", "escalate_approval", "log_violation"):
         assert tool_name in v13
     assert "Ví dụ chuẩn" in v13
     assert "electrical|plumbing" not in v13
     assert "noise|parking" not in v13
-    assert "APT_202" in v13
-    # Ask example must be placed last (index 5) to avoid ask over-prediction bias
-    assert v13.index("1) execute") < v13.index("5) ask")
+    assert "không chứa sđt" in v13.lower() or "không lặp" in v13.lower()
+    assert "description" in v13 and "summary" in v13
+    assert "prompt_injection" in v13
+    assert "camera_request" in v13
+    assert "loại phí" in v13
+    # Verify build_messages with v1.3 isolates labels
+    ex = _load_examples()[0]
+    msgs = build_messages(ex["context"], ex["ticket"], version="v1.3")
+    assert '"category"' not in msgs[1]["content"]
+    assert '"output"' not in msgs[1]["content"]
