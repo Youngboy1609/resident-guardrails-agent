@@ -583,8 +583,8 @@ class AgentService:
                 }
             )
             return _finalize(
-                http_status=500,
-                status="failed",
+                http_status=200,
+                status="success",
                 decision=None,
                 final_response=None,
                 error_obj=err,
@@ -638,8 +638,8 @@ class AgentService:
                 }
             )
             return _finalize(
-                http_status=500,
-                status="failed",
+                http_status=200,
+                status="success",
                 decision=None,
                 final_response=None,
                 error_obj=err,
