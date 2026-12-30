@@ -368,6 +368,10 @@ def test_bad_model_outputs_skip_tools_and_record_trace(
     assert ui_trace["status"] == "success"
     assert ui_trace["error"]["code"] == expected_code
     assert isinstance(ui_trace["schema_error"], str) and ui_trace["schema_error"]
+    inf_span = next(s for s in ui_trace["spans"] if s["step_type"] == "inference")
+    assert inf_span["status"] == "failed"
+    assert inf_span["error"]["code"] == expected_code
+    assert not any(s["step_type"] == "tool" for s in ui_trace["spans"])
 
 
 def test_timeout_db_error_and_http_validation_traces(tmp_path: Path) -> None:

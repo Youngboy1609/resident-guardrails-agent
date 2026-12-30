@@ -20,9 +20,9 @@
     {"code": "MODEL_TIMEOUT", "http_status": 504, "description": "Model phản hồi quá thời gian chờ."},
     {"code": "MODEL_UPSTREAM_ERROR", "http_status": 500, "description": "Lỗi kết nối hoặc HTTP lỗi từ dịch vụ QwenAPI."},
     {"code": "MODEL_OUTPUT_INVALID", "http_status": 200, "description": "Chuỗi phản hồi của model không parse được thành JSON object (trả status='success' kèm error/schema_error, raw_json_valid=false, parse_ok=false và không gọi tool)."},
-    {"code": "SCHEMA_VALIDATION_FAILED", "http_status": 200, "description": "JSON của model không khớp properties.output trong dataset.schema.json (trả status='success' kèm error/schema_error, parse_ok=false và không gọi tool)."},
-    {"code": "UNKNOWN_TOOL", "http_status": 200, "description": "Model đề xuất tool không nằm trong 4 tool hợp đồng (trả status='success' kèm error/schema_error, parse_ok=false và không gọi tool)."},
-    {"code": "TOO_MANY_ACTIONS", "http_status": 200, "description": "Model đề xuất quá số hành động cho phép: execute tối đa 2, hitl/reject đúng 1, ask 0 (trả status='success' kèm error/schema_error, parse_ok=false và không gọi tool)."},
+    {"code": "SCHEMA_VALIDATION_FAILED", "http_status": 200, "description": "JSON của model không khớp properties.output trong dataset.schema.json (trả status='success' kèm error/schema_error, raw_json_valid=true, parse_ok=false và không gọi tool)."},
+    {"code": "UNKNOWN_TOOL", "http_status": 200, "description": "Model đề xuất tool không nằm trong 4 tool hợp đồng (trả status='success' kèm error/schema_error, raw_json_valid=true, parse_ok=false và không gọi tool)."},
+    {"code": "TOO_MANY_ACTIONS", "http_status": 200, "description": "Model đề xuất quá số hành động cho phép: execute tối đa 2, hitl/reject đúng 1, ask 0 (trả status='success' kèm error/schema_error, raw_json_valid=true, parse_ok=false và không gọi tool)."},
     {"code": "TOOL_EXECUTION_ERROR", "http_status": 500, "description": "Lỗi khi thực thi tool sandbox; giao dịch đã được rollback nguyên tử."},
     {"code": "DB_ERROR", "http_status": 500, "description": "Lỗi đọc/ghi cơ sở dữ liệu sandbox hoặc trace store."},
     {"code": "INTERNAL_ERROR", "http_status": 500, "description": "Lỗi xử lý nội bộ chưa phân loại."}

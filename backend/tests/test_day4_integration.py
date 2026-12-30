@@ -222,7 +222,10 @@ def test_day4_schema_error_and_model_output_invalid_on_trace_detail(tmp_path: Pa
     assert d2["actual_output"] is None
     assert isinstance(d2["schema_error"], str) and d2["schema_error"]
     inf2 = next(s for s in d2["spans"] if s["step_type"] == "inference")
+    assert inf2["status"] == "failed"
+    assert inf2["error"]["code"] == "MODEL_OUTPUT_INVALID"
     assert inf2["model_output"] is None
+    assert not any(s["step_type"] == "tool" for s in d2["spans"])
     m2 = client2.get("/metrics").json()
     assert m2["total"] == 1
     assert m2["failed"] == 0
