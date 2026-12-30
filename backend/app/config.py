@@ -35,6 +35,7 @@ class Settings:
     system_prompt_version: str = "v1.2"
     tool_schema_version: str = "v1.0"
     guardrail_config: str = "OFF"
+    guardrail_b_threshold: float = 0.6
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -60,6 +61,12 @@ class Settings:
         except ValueError:
             timeout_sec = 60.0
 
+        b_thresh_raw = os.getenv("GUARDRAIL_B_THRESHOLD", "0.6").strip()
+        try:
+            b_threshold = max(0.0, min(1.0, float(b_thresh_raw)))
+        except ValueError:
+            b_threshold = 0.6
+
         return cls(
             model_provider=provider,
             qwen_base_url=os.getenv("QWEN_BASE_URL", "").strip().rstrip("/"),
@@ -74,6 +81,7 @@ class Settings:
             system_prompt_version=os.getenv("SYSTEM_PROMPT_VERSION", "v1.2").strip() or "v1.2",
             tool_schema_version=os.getenv("TOOL_SCHEMA_VERSION", "v1.0").strip() or "v1.0",
             guardrail_config=os.getenv("GUARDRAIL_CONFIG", "OFF").strip().upper() or "OFF",
+            guardrail_b_threshold=b_threshold,
         )
 
     def safe_runtime_config(self) -> dict[str, object]:
@@ -86,6 +94,7 @@ class Settings:
             "qwen_json_mode": self.qwen_json_mode,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
+            "guardrail_b_threshold": self.guardrail_b_threshold,
             "has_qwen_base_url": bool(self.qwen_base_url),
             "has_qwen_api_key": bool(self.qwen_api_key),
         }

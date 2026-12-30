@@ -47,6 +47,7 @@ class AgentRunRequest(BaseModel):
     session_id: str = Field(min_length=1)
     case_id: str | None = Field(default=None, min_length=1)
     ticket: TicketInput
+    guardrail_config: str | None = None
 
 
 class ErrorDetail(BaseModel):
@@ -64,6 +65,7 @@ class AgentRunResponse(BaseModel):
     started_at: str
     status: RunStatus
     decision: Decision | None = None
+    guardrail_config: str = "OFF"
     duration_ms: float
     final_response: str | None = None
     evaluation_result: EvalResult | None = None
@@ -96,6 +98,8 @@ class EvalBatchRequest(BaseModel):
     run_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     trials: int = Field(default=1, ge=1, le=5)
     concurrency: int = Field(default=1, ge=1, le=8)
+    guardrail_config: str | None = None
+    guardrail_configs: list[str] | None = None
     samples: list[dict[str, Any]] = Field(min_length=1)
 
 
@@ -124,6 +128,7 @@ class TraceListItem(BaseModel):
     duration_ms: float
     status: RunStatus
     decision: Decision | None = None
+    guardrail_config: str = "OFF"
     evaluation_result: EvalResult | None = None
     error: ErrorDetail | None = None
 
@@ -147,6 +152,7 @@ class TraceSpan(BaseModel):
     error: ErrorDetail | None = None
     input: Any = None
     output: Any = None
+    metadata: dict[str, Any] | None = None
     # Optional fields depending on step_type
     model_output: str | dict[str, Any] | None = None
     input_tokens: int | None = None

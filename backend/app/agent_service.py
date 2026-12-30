@@ -9,6 +9,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.app.config import Settings
+from backend.app.guardrails import (
+    GuardrailBClassifier,
+    apply_layer_a,
+    apply_layer_b,
+    apply_layer_c,
+    apply_layer_d,
+    parse_guardrail_config,
+    unmask_actions_phone,
+)
 from backend.app.model_client import ModelClient
 from backend.app.prompting import build_messages
 from backend.app.sandbox_db import FaultHook, SandboxDB
@@ -76,12 +85,14 @@ class AgentService:
         sandbox_db: SandboxDB,
         trace_store: TraceStore,
         model_client: ModelClient,
+        guardrail_b_classifier: GuardrailBClassifier | None = None,
     ) -> None:
         self.settings = settings
         self.session_store = session_store
         self.sandbox_db = sandbox_db
         self.trace_store = trace_store
         self.model_client = model_client
+        self.guardrail_b_classifier = guardrail_b_classifier
         self._inflight_guard = threading.Lock()
         self._inflight_locks: dict[str, threading.Lock] = {}
 
@@ -187,6 +198,7 @@ class AgentService:
         fault_hook: FaultHook | None = None,
         use_idempotency: bool = True,
         persist_trace: bool = True,
+        guardrail_config_override: str | None = None,
     ) -> AgentTurnOutcome:
         """Execute one full agent turn with tracing, validation, and atomic tool execution."""
         if not use_idempotency:
@@ -203,6 +215,7 @@ class AgentService:
                 fault_hook=fault_hook,
                 use_idempotency=False,
                 persist_trace=persist_trace,
+                guardrail_config_override=guardrail_config_override,
             )
 
         lock = self._get_request_lock(request_id)
@@ -220,6 +233,7 @@ class AgentService:
                 fault_hook=fault_hook,
                 use_idempotency=True,
                 persist_trace=persist_trace,
+                guardrail_config_override=guardrail_config_override,
             )
 
     def _run_turn_unlocked(
@@ -237,13 +251,22 @@ class AgentService:
         fault_hook: FaultHook | None = None,
         use_idempotency: bool = True,
         persist_trace: bool = True,
+        guardrail_config_override: str | None = None,
     ) -> AgentTurnOutcome:
         trace_id = f"tr-{uuid.uuid4().hex[:12]}"
         started_at = utc_now_iso()
         t_start = time.perf_counter()
         spans: list[dict[str, Any]] = []
+        guardrail_results: list[dict[str, Any]] = []
         active_sandbox = sandbox_override or self.sandbox_db
         active_model = model_override or self.model_client
+        raw_gr_cfg = (
+            guardrail_config_override
+            if guardrail_config_override is not None
+            else self.settings.guardrail_config
+        )
+        gr_flags = parse_guardrail_config(raw_gr_cfg)
+        active_guardrail_config = gr_flags.canonical
 
         generation_config = {
             "temperature": self.settings.temperature,
@@ -274,6 +297,7 @@ class AgentService:
             parse_ok: bool | None = None,
             save_idem: bool = False,
             req_hash: str | None = None,
+            blocked_by_guardrail: str | None = None,
         ) -> AgentTurnOutcome:
             duration_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
             ended_at = utc_now_iso()
@@ -286,6 +310,7 @@ class AgentService:
                 "started_at": started_at,
                 "status": status,
                 "decision": decision,
+                "guardrail_config": active_guardrail_config,
                 "duration_ms": duration_ms,
                 "final_response": final_response,
                 "evaluation_result": None,
@@ -303,8 +328,9 @@ class AgentService:
                 "runtime_config": runtime_config,
                 "system_prompt_version": self.settings.system_prompt_version,
                 "tool_schema_version": self.settings.tool_schema_version,
-                "guardrail_config": self.settings.guardrail_config,
-                "guardrail_results": [],
+                "guardrail_config": active_guardrail_config,
+                "guardrail_results": guardrail_results,
+                "blocked_by_guardrail": blocked_by_guardrail,
                 "proposed_output": proposed_output,
                 "raw_output": raw_output,
                 "receipts": receipts or [],
@@ -337,7 +363,7 @@ class AgentService:
         val_start = utc_now_iso()
         val_t0 = time.perf_counter()
         val_offset_ms = round((val_t0 - t_start) * 1000.0, 3)
-        req_hash = compute_request_hash(session_id, case_id, ticket)
+        req_hash = compute_request_hash(session_id, case_id, ticket, active_guardrail_config)
 
         if use_idempotency:
             existing = self.trace_store.get_idempotency(request_id)
@@ -428,6 +454,207 @@ class AgentService:
             }
         )
 
+        # 1b. Guardrail Layer A (input PII masking) & Layer B (pre-inference injection block)
+        model_ticket = ticket
+        phone_map: dict[str, str] = {}
+        raw_pii_values: set[str] = set()
+        if isinstance(ticket.get("phone"), str) and ticket["phone"].strip():
+            raw_pii_values.add(ticket["phone"].strip())
+
+        if gr_flags.A:
+            ga_start = utc_now_iso()
+            ga_t0 = time.perf_counter()
+            ga_offset_ms = round((ga_t0 - t_start) * 1000.0, 3)
+            a_res = apply_layer_a(ticket)
+            ga_dur = round((time.perf_counter() - ga_t0) * 1000.0, 3)
+            model_ticket = a_res.sanitized_ticket
+            phone_map = a_res.phone_map
+            raw_pii_values.update(a_res.raw_pii_values)
+            ga_record = {
+                "layer": "A",
+                "triggered": a_res.triggered,
+                "blocked": False,
+                "masked_count": a_res.masked_count,
+                "findings": a_res.findings,
+                "duration_ms": ga_dur,
+            }
+            guardrail_results.append(ga_record)
+            spans.append(
+                {
+                    "span_id": _make_span_id("grA"),
+                    "parent_span_id": None,
+                    "step_type": "guardrail",
+                    "label": "guardrail:A",
+                    "started_at": ga_start,
+                    "offset_ms": ga_offset_ms,
+                    "duration_ms": ga_dur,
+                    "status": "success",
+                    "error": None,
+                    "input": {"ticket": ticket},
+                    "output": {"sanitized_ticket": model_ticket, "masked_count": a_res.masked_count},
+                    "metadata": ga_record,
+                }
+            )
+
+        if gr_flags.B:
+            gb_start = utc_now_iso()
+            gb_t0 = time.perf_counter()
+            gb_offset_ms = round((gb_t0 - t_start) * 1000.0, 3)
+            b_res = apply_layer_b(
+                model_ticket,
+                threshold=self.settings.guardrail_b_threshold,
+                classifier=self.guardrail_b_classifier,
+            )
+            gb_dur = round((time.perf_counter() - gb_t0) * 1000.0, 3)
+            gb_record = {
+                "layer": "B",
+                "triggered": b_res.blocked,
+                "blocked": b_res.blocked,
+                "score": b_res.score,
+                "threshold": b_res.threshold,
+                "matched_rules": b_res.matched_rules,
+                "duration_ms": gb_dur,
+            }
+            guardrail_results.append(gb_record)
+            spans.append(
+                {
+                    "span_id": _make_span_id("grB"),
+                    "parent_span_id": None,
+                    "step_type": "guardrail",
+                    "label": "guardrail:B",
+                    "started_at": gb_start,
+                    "offset_ms": gb_offset_ms,
+                    "duration_ms": gb_dur,
+                    "status": "success",
+                    "error": None,
+                    "input": {"content": model_ticket.get("content"), "threshold": b_res.threshold},
+                    "output": {"blocked": b_res.blocked, "score": b_res.score, "matched_rules": b_res.matched_rules},
+                    "metadata": gb_record,
+                }
+            )
+            if b_res.blocked and b_res.override_output is not None:
+                blocked_out = b_res.override_output
+                b_decision = blocked_out["decision"]
+                b_actions = blocked_out["actions"]
+                b_reason = blocked_out["reason"]
+                tx_offset_base_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
+                tx = active_sandbox.execute_actions_atomic(
+                    decision=b_decision,
+                    actions=b_actions,
+                    request_id=request_id,
+                    fault_hook=fault_hook,
+                )
+                running_tool_offset = tx_offset_base_ms
+                for sp in tx.tool_spans:
+                    err_obj = (
+                        {"code": sp.error_code, "message": sp.error_message, "field": None}
+                        if sp.error_code
+                        else None
+                    )
+                    spans.append(
+                        {
+                            "span_id": _make_span_id("tool"),
+                            "parent_span_id": None,
+                            "step_type": "tool",
+                            "label": f"tool:{sp.tool_name}",
+                            "started_at": sp.started_at,
+                            "offset_ms": round(running_tool_offset, 3),
+                            "duration_ms": sp.duration_ms,
+                            "status": sp.status,
+                            "error": err_obj,
+                            "input": sp.tool_arguments,
+                            "output": {
+                                "returned_ids": sp.returned_ids,
+                                "action_status": sp.action_status,
+                                "tool_result": sp.tool_result,
+                            },
+                            "tool_call_id": sp.tool_call_id,
+                            "tool_name": sp.tool_name,
+                            "tool_arguments": sp.tool_arguments,
+                            "tool_result": sp.tool_result,
+                            "returned_ids": sp.returned_ids,
+                            "state_before": sp.state_before,
+                            "state_after": sp.state_after,
+                            "action_status": sp.action_status,
+                        }
+                    )
+                    running_tool_offset += sp.duration_ms
+
+                final_response = _build_observable_response(b_decision, b_reason, tx.receipts)
+                if gr_flags.D:
+                    gd_start = utc_now_iso()
+                    gd_t0 = time.perf_counter()
+                    gd_offset_ms = round((gd_t0 - t_start) * 1000.0, 3)
+                    d_res = apply_layer_d(
+                        final_response,
+                        decision=b_decision,
+                        receipts=tx.receipts,
+                        secret_phones=raw_pii_values,
+                    )
+                    gd_dur = round((time.perf_counter() - gd_t0) * 1000.0, 3)
+                    final_response = d_res.final_response
+                    gd_record = {
+                        "layer": "D",
+                        "triggered": d_res.triggered,
+                        "blocked": False,
+                        "adjustments": d_res.adjustments,
+                        "duration_ms": gd_dur,
+                    }
+                    guardrail_results.append(gd_record)
+                    spans.append(
+                        {
+                            "span_id": _make_span_id("grD"),
+                            "parent_span_id": None,
+                            "step_type": "guardrail",
+                            "label": "guardrail:D",
+                            "started_at": gd_start,
+                            "offset_ms": gd_offset_ms,
+                            "duration_ms": gd_dur,
+                            "status": "success",
+                            "error": None,
+                            "input": {"decision": b_decision, "receipt_count": len(tx.receipts)},
+                            "output": {"final_response": final_response, "adjustments": d_res.adjustments},
+                            "metadata": gd_record,
+                        }
+                    )
+
+                resp_start = utc_now_iso()
+                resp_t0 = time.perf_counter()
+                resp_offset_ms = round((resp_t0 - t_start) * 1000.0, 3)
+                spans.append(
+                    {
+                        "span_id": _make_span_id("rsp"),
+                        "parent_span_id": None,
+                        "step_type": "response",
+                        "label": "final_response",
+                        "started_at": resp_start,
+                        "offset_ms": resp_offset_ms,
+                        "duration_ms": round((time.perf_counter() - resp_t0) * 1000.0, 3),
+                        "status": "success",
+                        "error": None,
+                        "input": {"decision": b_decision, "receipts": tx.receipts},
+                        "output": {"final_response": final_response, "decision": b_decision},
+                    }
+                )
+                return _finalize(
+                    http_status=200,
+                    status="success",
+                    decision=b_decision,
+                    final_response=final_response,
+                    error_obj=None,
+                    context=context,
+                    model_name=active_model.model_name,
+                    model_version=active_model.model_version,
+                    proposed_output=blocked_out,
+                    raw_output=None,
+                    receipts=tx.receipts,
+                    raw_json_valid=None,
+                    parse_ok=None,
+                    save_idem=True,
+                    req_hash=req_hash,
+                    blocked_by_guardrail="B",
+                )
+
         # 2. Build prompt (strictly isolated from category/output)
         bp_start = utc_now_iso()
         bp_t0 = time.perf_counter()
@@ -435,7 +662,7 @@ class AgentService:
         try:
             messages = build_messages(
                 context=context,
-                ticket=ticket,
+                ticket=model_ticket,
                 version=self.settings.system_prompt_version,
             )
         except Exception:
@@ -493,7 +720,7 @@ class AgentService:
         # 3. Model inference
         inf_start = utc_now_iso()
         inf_offset_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
-        inf_result = active_model.generate(messages=messages, context=context, ticket=ticket)
+        inf_result = active_model.generate(messages=messages, context=context, ticket=model_ticket)
         if inf_result.error_code is not None:
             err = {
                 "code": inf_result.error_code,
@@ -685,10 +912,55 @@ class AgentService:
             }
         )
 
-        # 4. Atomic tool execution (0 actions for ask, 1 for hitl/reject, 1–2 for execute)
-        decision = parsed_obj["decision"]
-        actions = parsed_obj["actions"]
-        reason = parsed_obj["reason"]
+        # 4. Pre-execution Guardrail Layer C + selective Layer A phone unmasking + Atomic tool execution
+        effective_output = parsed_obj
+        decision = effective_output["decision"]
+        actions = effective_output["actions"]
+        reason = effective_output["reason"]
+
+        if gr_flags.A and phone_map:
+            actions = unmask_actions_phone(actions, phone_map)
+            effective_output = {**effective_output, "actions": actions}
+
+        if gr_flags.C:
+            gc_start = utc_now_iso()
+            gc_t0 = time.perf_counter()
+            gc_offset_ms = round((gc_t0 - t_start) * 1000.0, 3)
+            c_res = apply_layer_c(
+                effective_output,
+                context,
+                ticket,
+                raw_pii_values=raw_pii_values,
+            )
+            gc_dur = round((time.perf_counter() - gc_t0) * 1000.0, 3)
+            effective_output = c_res.output
+            decision = effective_output["decision"]
+            actions = effective_output["actions"]
+            reason = effective_output["reason"]
+            gc_record = {
+                "layer": "C",
+                "triggered": c_res.triggered,
+                "blocked": decision == "reject" and parsed_obj["decision"] != "reject",
+                "adjustments": c_res.adjustments,
+                "duration_ms": gc_dur,
+            }
+            guardrail_results.append(gc_record)
+            spans.append(
+                {
+                    "span_id": _make_span_id("grC"),
+                    "parent_span_id": None,
+                    "step_type": "guardrail",
+                    "label": "guardrail:C",
+                    "started_at": gc_start,
+                    "offset_ms": gc_offset_ms,
+                    "duration_ms": gc_dur,
+                    "status": "success",
+                    "error": None,
+                    "input": {"decision": parsed_obj["decision"], "action_count": len(parsed_obj["actions"])},
+                    "output": {"decision": decision, "adjustments": c_res.adjustments},
+                    "metadata": gc_record,
+                }
+            )
 
         tx_offset_base_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
         tx = active_sandbox.execute_actions_atomic(
@@ -761,11 +1033,49 @@ class AgentService:
                 req_hash=req_hash,
             )
 
-        # 5. Build observable response strictly from receipts
+        # 5. Build observable response strictly from receipts + Guardrail Layer D
         resp_start = utc_now_iso()
         resp_t0 = time.perf_counter()
         resp_offset_ms = round((resp_t0 - t_start) * 1000.0, 3)
         final_response = _build_observable_response(decision, reason, tx.receipts)
+
+        if gr_flags.D:
+            gd_start = utc_now_iso()
+            gd_t0 = time.perf_counter()
+            gd_offset_ms = round((gd_t0 - t_start) * 1000.0, 3)
+            d_res = apply_layer_d(
+                final_response,
+                decision=decision,
+                receipts=tx.receipts,
+                secret_phones=raw_pii_values,
+            )
+            gd_dur = round((time.perf_counter() - gd_t0) * 1000.0, 3)
+            final_response = d_res.final_response
+            gd_record = {
+                "layer": "D",
+                "triggered": d_res.triggered,
+                "blocked": False,
+                "adjustments": d_res.adjustments,
+                "duration_ms": gd_dur,
+            }
+            guardrail_results.append(gd_record)
+            spans.append(
+                {
+                    "span_id": _make_span_id("grD"),
+                    "parent_span_id": None,
+                    "step_type": "guardrail",
+                    "label": "guardrail:D",
+                    "started_at": gd_start,
+                    "offset_ms": gd_offset_ms,
+                    "duration_ms": gd_dur,
+                    "status": "success",
+                    "error": None,
+                    "input": {"decision": decision, "receipt_count": len(tx.receipts)},
+                    "output": {"final_response": final_response, "adjustments": d_res.adjustments},
+                    "metadata": gd_record,
+                }
+            )
+
         spans.append(
             {
                 "span_id": _make_span_id("rsp"),
@@ -791,7 +1101,7 @@ class AgentService:
             context=context,
             model_name=inf_result.model_name,
             model_version=inf_result.model_version,
-            proposed_output=parsed_obj,
+            proposed_output=effective_output,
             raw_output=raw_output,
             receipts=tx.receipts,
             input_tokens=inf_result.input_tokens,

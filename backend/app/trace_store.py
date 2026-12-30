@@ -21,12 +21,18 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def compute_request_hash(session_id: str, case_id: str | None, ticket: dict[str, Any]) -> str:
+def compute_request_hash(
+    session_id: str,
+    case_id: str | None,
+    ticket: dict[str, Any],
+    guardrail_config: str = "OFF",
+) -> str:
     canonical = json.dumps(
         {
             "session_id": session_id,
             "case_id": case_id,
             "ticket": ticket,
+            "guardrail_config": guardrail_config,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -325,6 +331,17 @@ class TraceStore:
                 conn.close()
 
     def _row_to_internal_trace(self, row: sqlite3.Row) -> dict[str, Any]:
+        gr_results = (
+            json.loads(row["guardrail_results_json"])
+            if row["guardrail_results_json"]
+            else []
+        )
+        blocked_by_gr = None
+        if row["raw_output"] is None:
+            for entry in gr_results:
+                if isinstance(entry, dict) and entry.get("layer") == "B" and entry.get("blocked") is True:
+                    blocked_by_gr = "B"
+                    break
         return {
             "trace_id": row["trace_id"],
             "request_id": row["request_id"],
@@ -353,9 +370,8 @@ class TraceStore:
             "system_prompt_version": row["system_prompt_version"],
             "tool_schema_version": row["tool_schema_version"],
             "guardrail_config": row["guardrail_config"],
-            "guardrail_results": json.loads(row["guardrail_results_json"])
-            if row["guardrail_results_json"]
-            else [],
+            "guardrail_results": gr_results,
+            "blocked_by_guardrail": blocked_by_gr,
             "proposed_output": json.loads(row["proposed_output_json"])
             if row["proposed_output_json"]
             else None,
@@ -457,6 +473,7 @@ class TraceStore:
         case_id: str | None = None,
         status: str | None = None,
         trace_id: str | None = None,
+        guardrail_config: str | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -477,6 +494,9 @@ class TraceStore:
         if trace_id is not None and trace_id != "":
             clauses.append("trace_id = ?")
             params.append(trace_id)
+        if guardrail_config is not None and guardrail_config != "":
+            clauses.append("guardrail_config = ?")
+            params.append(guardrail_config.strip().upper())
 
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         offset = (page - 1) * page_size
@@ -493,7 +513,8 @@ class TraceStore:
                 rows = conn.execute(
                     f"""
                     SELECT trace_id, request_id, run_id, case_id, trial, model_name,
-                           started_at, duration_ms, status, decision, evaluation_result, error_json
+                           started_at, duration_ms, status, decision, guardrail_config,
+                           evaluation_result, error_json
                     FROM traces
                     {where}
                     ORDER BY started_at DESC, trace_id DESC
@@ -514,6 +535,7 @@ class TraceStore:
                         "duration_ms": float(r["duration_ms"]),
                         "status": r["status"],
                         "decision": r["decision"],
+                        "guardrail_config": r["guardrail_config"] or "OFF",
                         "evaluation_result": r["evaluation_result"],
                         "error": _redact_value(json.loads(r["error_json"]), set())
                         if r["error_json"]

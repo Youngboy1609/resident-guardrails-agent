@@ -58,6 +58,17 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def load_dataset_records(path: Path) -> list[dict[str, Any]]:
+    """Load dataset records from either a .jsonl file or a .json array file."""
+    if path.suffix.lower() == ".json":
+        with path.open("r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            raise ValueError(f"{path}: JSON dataset must be an array of objects")
+        return data
+    return load_jsonl(path)
+
+
 def check_business_rules(record: dict[str, Any]) -> list[str]:
     """Validate section-5 domain rules from docs/contracts/dataset-trace-tool_schema.md."""
     errors: list[str] = []

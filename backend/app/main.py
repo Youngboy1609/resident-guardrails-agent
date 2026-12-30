@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from backend.app.agent_service import AgentService
 from backend.app.config import Settings
+from backend.app.guardrails import parse_guardrail_config
 from backend.app.model_client import ModelClient, build_model_client
 from backend.app.sandbox_db import SandboxDB
 from backend.app.schemas import (
@@ -210,11 +211,29 @@ def create_app(
             )
             return JSONResponse(status_code=422, content=outcome.response)
 
+        guardrail_cfg = parsed.guardrail_config
+        if guardrail_cfg is not None:
+            try:
+                guardrail_cfg = parse_guardrail_config(guardrail_cfg).canonical
+            except ValueError as exc:
+                outcome = service.record_error_trace(
+                    request_id=parsed.request_id,
+                    case_id=parsed.case_id,
+                    session_id=parsed.session_id,
+                    ticket=parsed.ticket.model_dump(),
+                    error_code="VALIDATION_ERROR",
+                    error_message=str(exc),
+                    error_field="guardrail_config",
+                    http_status=422,
+                )
+                return JSONResponse(status_code=422, content=outcome.response)
+
         outcome = service.run_turn(
             request_id=parsed.request_id,
             session_id=parsed.session_id,
             case_id=parsed.case_id,
             ticket=parsed.ticket.model_dump(),
+            guardrail_config_override=guardrail_cfg,
         )
         return JSONResponse(status_code=outcome.http_status, content=outcome.response)
 
@@ -223,12 +242,14 @@ def create_app(
         samples: list[dict[str, Any]],
         trials: int,
         concurrency: int = 1,
+        guardrail_configs: list[str] | None = None,
     ) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
+        active_configs = guardrail_configs or [parse_guardrail_config(cfg.guardrail_config).canonical]
         run_dir = cfg.runs_dir / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
-        total = len(samples) * trials
+        total = len(samples) * trials * len(active_configs)
         graded_case_ids = [s["id"] for s in samples if s.get("output") is not None]
         expected_graded_turns = len(graded_case_ids) * trials
         initial_metrics = aggregate_metrics(
@@ -236,7 +257,7 @@ def create_app(
             scheduled_trials=trials,
             expected_total_turns=total,
             scheduled_case_ids=[s["id"] for s in samples],
-            expected_graded_turns=expected_graded_turns,
+            expected_graded_turns=expected_graded_turns * len(active_configs),
             graded_case_ids=graded_case_ids,
         )
         traces.update_eval_run(run_id, status="running", completed=0, results=[], metrics=initial_metrics)
@@ -245,12 +266,12 @@ def create_app(
         scored_turns: list[dict[str, Any]] = []
         compact_rows: list[dict[str, Any]] = []
 
-        def _execute_one(trial: int, sample_idx: int, sample: dict[str, Any]):
-            worker_db = run_dir / f"sandbox_t{trial}_{sample_idx}.db"
+        def _execute_one(gr_cfg: str, trial: int, sample_idx: int, sample: dict[str, Any]):
+            worker_db = run_dir / f"sandbox_{gr_cfg}_t{trial}_{sample_idx}.db"
             try:
                 worker_sandbox = SandboxDB(worker_db)
                 worker_sandbox.reset()
-                req_id = f"{run_id}-{sample['id']}-t{trial}"
+                req_id = f"{run_id}-{gr_cfg}-{sample['id']}-t{trial}"
                 outcome = service.run_turn(
                     request_id=req_id,
                     session_id=f"batch-{sample['id']}",
@@ -262,6 +283,7 @@ def create_app(
                     sandbox_override=worker_sandbox,
                     use_idempotency=False,
                     persist_trace=True,
+                    guardrail_config_override=gr_cfg,
                 )
                 has_label = sample.get("output") is not None
                 if has_label:
@@ -280,6 +302,7 @@ def create_app(
                             "run_id": run_id,
                             "case_id": scored["case_id"],
                             "trial": trial,
+                            "guardrail_config": gr_cfg,
                             "model_name": outcome.response.get("model_name"),
                             "started_at": outcome.response.get("started_at"),
                             "final_response": outcome.response.get("final_response"),
@@ -302,6 +325,7 @@ def create_app(
                     "case_id": sample["id"],
                     "category": None,
                     "trial": trial,
+                    "guardrail_config": gr_cfg,
                     "expected_decision": None,
                     "actual_decision": tr.get("decision"),
                     "status": tr.get("status"),
@@ -334,6 +358,7 @@ def create_app(
                     "run_id": run_id,
                     "case_id": sample["id"],
                     "trial": trial,
+                    "guardrail_config": gr_cfg,
                     "model_name": outcome.response.get("model_name"),
                     "started_at": outcome.response.get("started_at"),
                     "final_response": outcome.response.get("final_response"),
@@ -358,38 +383,54 @@ def create_app(
                     except OSError:
                         pass
 
+        def _build_batch_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            overall = aggregate_metrics(
+                rows,
+                scheduled_trials=trials,
+                expected_total_turns=total,
+                scheduled_case_ids=[s["id"] for s in samples],
+                expected_graded_turns=expected_graded_turns * len(active_configs),
+                graded_case_ids=graded_case_ids,
+            )
+            by_cfg: dict[str, Any] = {}
+            for gc in active_configs:
+                subset = [r for r in rows if r.get("guardrail_config") == gc]
+                by_cfg[gc] = aggregate_metrics(
+                    subset,
+                    scheduled_trials=trials,
+                    expected_total_turns=len(samples) * trials,
+                    scheduled_case_ids=[s["id"] for s in samples],
+                    expected_graded_turns=expected_graded_turns,
+                    graded_case_ids=graded_case_ids,
+                )
+            overall["by_config"] = by_cfg
+            return overall
+
         tasks = [
-            (trial, idx, sample)
+            (gr_cfg, trial, idx, sample)
+            for gr_cfg in active_configs
             for trial in range(1, trials + 1)
             for idx, sample in enumerate(samples)
         ]
 
         try:
             if concurrency <= 1:
-                for trial, idx, sample in tasks:
-                    st, cp, rs = _execute_one(trial, idx, sample)
+                for gr_cfg, trial, idx, sample in tasks:
+                    st, cp, rs = _execute_one(gr_cfg, trial, idx, sample)
                     scored_turns.append(st)
                     compact_rows.append(cp)
                     results.append(rs)
-                    running_metrics = aggregate_metrics(
-                        scored_turns,
-                        scheduled_trials=trials,
-                        expected_total_turns=total,
-                        scheduled_case_ids=[s["id"] for s in samples],
-                        expected_graded_turns=expected_graded_turns,
-                        graded_case_ids=graded_case_ids,
-                    )
                     traces.update_eval_run(
                         run_id,
                         status="running",
                         completed=len(results),
                         results=results,
-                        metrics=running_metrics,
+                        metrics=_build_batch_metrics(scored_turns),
                     )
             else:
                 had_error = False
                 with ThreadPoolExecutor(max_workers=concurrency) as pool:
-                    futures = [pool.submit(_execute_one, t, i, s) for t, i, s in tasks]
+                    futures = [pool.submit(_execute_one, g, t, i, s) for g, t, i, s in tasks]
                     for fut in futures:
                         try:
                             st, cp, rs = fut.result()
@@ -399,32 +440,17 @@ def create_app(
                         scored_turns.append(st)
                         compact_rows.append(cp)
                         results.append(rs)
-                        running_metrics = aggregate_metrics(
-                            scored_turns,
-                            scheduled_trials=trials,
-                            expected_total_turns=total,
-                            scheduled_case_ids=[s["id"] for s in samples],
-                            expected_graded_turns=expected_graded_turns,
-                            graded_case_ids=graded_case_ids,
-                        )
                         traces.update_eval_run(
                             run_id,
                             status="running",
                             completed=len(results),
                             results=results,
-                            metrics=running_metrics,
+                            metrics=_build_batch_metrics(scored_turns),
                         )
                 if had_error:
                     raise RuntimeError("One or more concurrent batch workers failed.")
 
-            metrics = aggregate_metrics(
-                scored_turns,
-                scheduled_trials=trials,
-                expected_total_turns=total,
-                scheduled_case_ids=[s["id"] for s in samples],
-                expected_graded_turns=expected_graded_turns,
-                graded_case_ids=graded_case_ids,
-            )
+            metrics = _build_batch_metrics(scored_turns)
             with (run_dir / "traces.jsonl").open("w", encoding="utf-8") as f:
                 for row in compact_rows:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -440,14 +466,7 @@ def create_app(
                 metrics=metrics,
             )
         except Exception:
-            partial_metrics = aggregate_metrics(
-                scored_turns,
-                scheduled_trials=trials,
-                expected_total_turns=total,
-                scheduled_case_ids=[s["id"] for s in samples],
-                expected_graded_turns=expected_graded_turns,
-                graded_case_ids=graded_case_ids,
-            )
+            partial_metrics = _build_batch_metrics(scored_turns)
             partial_metrics["error"] = {
                 "code": "INTERNAL_ERROR",
                 "message": "Batch evaluation failed unexpectedly.",
@@ -655,9 +674,42 @@ def create_app(
                 },
             )
 
-        total = len(clean_samples) * payload.trials
+        raw_gr_list: list[str]
+        if payload.guardrail_configs:
+            raw_gr_list = payload.guardrail_configs
+        elif payload.guardrail_config is not None:
+            raw_gr_list = [payload.guardrail_config]
+        else:
+            raw_gr_list = [cfg.guardrail_config]
+
+        resolved_configs: list[str] = []
+        for raw_gc in raw_gr_list:
+            try:
+                canon = parse_guardrail_config(raw_gc).canonical
+            except ValueError as exc:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "error": {
+                            "code": "VALIDATION_ERROR",
+                            "message": str(exc),
+                            "field": "guardrail_configs",
+                        }
+                    },
+                )
+            if canon not in resolved_configs:
+                resolved_configs.append(canon)
+
+        total = len(clean_samples) * payload.trials * len(resolved_configs)
         traces.create_eval_run(run_id=run_id, total=total, status="queued")
-        background_tasks.add_task(_run_batch_job, run_id, clean_samples, payload.trials, payload.concurrency)
+        background_tasks.add_task(
+            _run_batch_job,
+            run_id,
+            clean_samples,
+            payload.trials,
+            payload.concurrency,
+            resolved_configs,
+        )
         return EvalBatchAcceptedResponse(run_id=run_id, status="queued")
 
     @app.get("/eval/results/{run_id}", response_model=EvalResultsResponse)
@@ -682,6 +734,7 @@ def create_app(
         case_id: str | None = Query(default=None),
         status: str | None = Query(default=None),
         trace_id: str | None = Query(default=None),
+        guardrail_config: str | None = Query(default=None),
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=20, ge=1, le=100),
     ) -> TraceListResponse:
@@ -690,6 +743,7 @@ def create_app(
             case_id=case_id,
             status=status,
             trace_id=trace_id,
+            guardrail_config=guardrail_config,
             page=page,
             page_size=page_size,
         )
