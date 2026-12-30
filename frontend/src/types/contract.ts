@@ -9,7 +9,7 @@ export type Priority = "low" | "medium" | "high" | "urgent";
 export interface TicketInput {
   request_type: RequestType;
   location: string;
-  phone: string;
+  phone: string | null;
   user_priority: Priority;
   preferred_time: string | null;
   content: string;
@@ -20,6 +20,7 @@ export interface AgentRunRequest {
   session_id: string;
   case_id: string | null;
   ticket: TicketInput;
+  guardrail_config?: string;
 }
 
 export interface ApiErrorInfo {
@@ -64,7 +65,7 @@ export interface AgentRunResponse {
   error: ApiErrorInfo | null;
 }
 
-export type StepType = "agent" | "validate" | "build_prompt" | "inference" | "tool" | "response";
+export type StepType = "agent" | "guardrail" | "validate" | "build_prompt" | "inference" | "tool" | "response";
 
 export interface SpanRecord {
   span_id: string;
@@ -153,6 +154,7 @@ export interface BatchSample {
 export interface EvalBatchOptions {
   concurrency?: number;
   trials?: number;
+  guardrail_configs?: string[];
 }
 
 export interface EvalBatchResponse {

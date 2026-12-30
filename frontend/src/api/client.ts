@@ -93,6 +93,7 @@ export async function startEvalBatch(
       samples,
       ...(options?.concurrency ? { concurrency: options.concurrency } : {}),
       ...(options?.trials ? { trials: options.trials } : {}),
+      ...(options?.guardrail_configs?.length ? { guardrail_configs: options.guardrail_configs } : {}),
     }),
   });
 }
