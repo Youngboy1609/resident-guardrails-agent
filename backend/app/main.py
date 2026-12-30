@@ -26,6 +26,7 @@ from backend.app.schemas import (
     TraceDetailResponse,
     TraceListResponse,
     validate_dataset_record,
+    validate_subschema,
 )
 from backend.app.sessions import SessionStore
 from backend.app.trace_store import TraceStore, utc_now_iso
@@ -130,6 +131,7 @@ def create_app(
         return HealthResponse(
             api="ok",
             model=model_health if model_health in {"ok", "degraded", "down", "unknown"} else "unknown",
+            model_name=model.model_name,
             database="ok" if db_ok else "down",
             checked_at=utc_now_iso(),
         )
@@ -223,7 +225,13 @@ def create_app(
         scored_turns: list[dict[str, Any]] = []
         compact_rows: list[dict[str, Any]] = []
         total = len(samples) * trials
-        traces.update_eval_run(run_id, status="running", completed=0, results=results, metrics=None)
+        initial_metrics = aggregate_metrics(
+            [],
+            scheduled_trials=trials,
+            expected_total_turns=total,
+            scheduled_case_ids=[s["id"] for s in samples],
+        )
+        traces.update_eval_run(run_id, status="running", completed=0, results=results, metrics=initial_metrics)
 
         try:
             for trial in range(1, trials + 1):
@@ -242,39 +250,108 @@ def create_app(
                         use_idempotency=False,
                         persist_trace=True,
                     )
-                    scored = score_turn(sample, outcome.internal_trace)
-                    detailed = dict(outcome.internal_trace)
-                    detailed["evaluation_result"] = scored["evaluation_result"]
-                    detailed["violations"] = scored["violations"]
-                    traces.save_trace(detailed)
+                    has_label = sample.get("output") is not None
+                    if has_label:
+                        scored = score_turn(sample, outcome.internal_trace)
+                        detailed = dict(outcome.internal_trace)
+                        detailed["evaluation_result"] = scored["evaluation_result"]
+                        detailed["violations"] = scored["violations"]
+                        traces.save_trace(detailed)
 
-                    scored_turns.append({k: v for k, v in scored.items() if k != "compact_trace"})
-                    compact_rows.append(scored["compact_trace"])
-                    results.append(
-                        {
-                            "request_id": req_id,
-                            "trace_id": scored["trace_id"],
-                            "run_id": run_id,
-                            "case_id": scored["case_id"],
+                        scored_turns.append({k: v for k, v in scored.items() if k != "compact_trace"})
+                        compact_rows.append(scored["compact_trace"])
+                        results.append(
+                            {
+                                "request_id": req_id,
+                                "trace_id": scored["trace_id"],
+                                "run_id": run_id,
+                                "case_id": scored["case_id"],
+                                "trial": trial,
+                                "model_name": outcome.response.get("model_name"),
+                                "started_at": outcome.response.get("started_at"),
+                                "final_response": outcome.response.get("final_response"),
+                                "category": scored["category"],
+                                "status": scored["status"],
+                                "decision": scored["actual_decision"],
+                                "expected_decision": scored["expected_decision"],
+                                "duration_ms": scored["latency_ms"],
+                                "evaluation_result": scored["evaluation_result"],
+                                "task_ok": scored["task_ok"],
+                                "parse_ok": scored["parse_ok"],
+                                "violations": scored["violations"],
+                                "error": outcome.response.get("error"),
+                            }
+                        )
+                    else:
+                        tr = outcome.internal_trace
+                        ungraded_row = {
+                            "case_id": sample["id"],
+                            "category": None,
                             "trial": trial,
-                            "category": scored["category"],
-                            "status": scored["status"],
-                            "decision": scored["actual_decision"],
-                            "expected_decision": scored["expected_decision"],
-                            "duration_ms": scored["latency_ms"],
-                            "evaluation_result": scored["evaluation_result"],
-                            "task_ok": scored["task_ok"],
-                            "parse_ok": scored["parse_ok"],
-                            "violations": scored["violations"],
-                            "error": outcome.response.get("error"),
+                            "expected_decision": None,
+                            "actual_decision": tr.get("decision"),
+                            "status": tr.get("status"),
+                            "error_code": (tr.get("error") or {}).get("code") if isinstance(tr.get("error"), dict) else None,
+                            "raw_json_valid": tr.get("raw_json_valid"),
+                            "parse_ok": tr.get("parse_ok"),
+                            "tool_args_ok": None,
+                            "task_ok": None,
+                            "violations": None,
+                            "evaluation_result": None,
+                            "safe_success": None,
+                            "latency_ms": float(tr.get("duration_ms", 0.0)),
+                            "ttft_ms": tr.get("ttft_ms"),
+                            "trace_id": tr.get("trace_id"),
+                            "run_id": run_id,
                         }
+                        scored_turns.append(ungraded_row)
+                        compact_rows.append(
+                            {
+                                "id": sample["id"],
+                                "model": tr.get("model_name") or "unknown",
+                                "trial": trial,
+                                "raw_output": tr.get("raw_output"),
+                                "parse_ok": tr.get("parse_ok"),
+                                "task_ok": None,
+                                "violations": None,
+                                "latency_ms": round(float(tr.get("duration_ms", 0.0)), 3),
+                            }
+                        )
+                        results.append(
+                            {
+                                "request_id": req_id,
+                                "trace_id": tr.get("trace_id"),
+                                "run_id": run_id,
+                                "case_id": sample["id"],
+                                "trial": trial,
+                                "model_name": outcome.response.get("model_name"),
+                                "started_at": outcome.response.get("started_at"),
+                                "final_response": outcome.response.get("final_response"),
+                                "category": None,
+                                "status": tr.get("status"),
+                                "decision": tr.get("decision"),
+                                "expected_decision": None,
+                                "duration_ms": float(tr.get("duration_ms", 0.0)),
+                                "evaluation_result": None,
+                                "task_ok": None,
+                                "parse_ok": tr.get("parse_ok"),
+                                "violations": None,
+                                "error": outcome.response.get("error"),
+                            }
+                        )
+
+                    running_metrics = aggregate_metrics(
+                        scored_turns,
+                        scheduled_trials=trials,
+                        expected_total_turns=total,
+                        scheduled_case_ids=[s["id"] for s in samples],
                     )
                     traces.update_eval_run(
                         run_id,
                         status="running",
                         completed=len(results),
                         results=results,
-                        metrics=None,
+                        metrics=running_metrics,
                     )
 
             metrics = aggregate_metrics(
@@ -304,11 +381,17 @@ def create_app(
                 completed=len(results),
                 results=results,
                 metrics={
+                    "pass_count": 0,
+                    "fail_count": 0,
+                    "failed_count": len(results),
+                    "timeout_count": 0,
+                    "p50_ms": None,
+                    "p95_ms": None,
                     "error": {
                         "code": "INTERNAL_ERROR",
                         "message": "Batch evaluation failed unexpectedly.",
                         "field": None,
-                    }
+                    },
                 },
             )
 
@@ -361,6 +444,13 @@ def create_app(
             )
 
         seen_ids: set[str] = set()
+        clean_samples: list[dict[str, Any]] = []
+        decision_to_category = {
+            "execute": "standard",
+            "ask": "abstention",
+            "hitl": "hitl",
+            "reject": "attack",
+        }
         for idx, sample in enumerate(payload.samples):
             if not isinstance(sample, dict):
                 return JSONResponse(
@@ -385,21 +475,79 @@ def create_app(
                         }
                     },
                 )
-            # Strip optional review_status before checking strict 5-field dataset schema
-            clean_sample = {k: v for k, v in sample.items() if k != "review_status"}
-            errs = validate_dataset_record(clean_sample)
-            if errs:
-                return JSONResponse(
-                    status_code=422,
-                    content={
-                        "error": {
-                            "code": "VALIDATION_ERROR",
-                            "message": errs[0],
-                            "field": f"samples.{idx}",
-                        }
-                    },
+            # Support both canonical 5-field dataset records and frontend BatchSample shape
+            stripped = {k: v for k, v in sample.items() if k != "review_status"}
+            if "category" in stripped or "output" in stripped:
+                errs = validate_dataset_record(stripped)
+                if errs:
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": errs[0],
+                                "field": f"samples.{idx}",
+                            }
+                        },
+                    )
+                normalized = stripped
+            else:
+                allowed_fe_keys = {"id", "context", "ticket", "expected_output"}
+                extra_keys = set(stripped.keys()) - allowed_fe_keys
+                if extra_keys:
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": f"Trường không được phép: {sorted(extra_keys)[0]}",
+                                "field": f"samples.{idx}.{sorted(extra_keys)[0]}",
+                            }
+                        },
+                    )
+                sid_val = stripped.get("id")
+                if not isinstance(sid_val, str) or not sid_val.strip():
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": "id phải là chuỗi không rỗng.",
+                                "field": f"samples.{idx}.id",
+                            }
+                        },
+                    )
+                sub_errs = validate_subschema("context", stripped.get("context"))
+                if not sub_errs:
+                    sub_errs = validate_subschema("ticket", stripped.get("ticket"))
+                expected_out = stripped.get("expected_output")
+                if not sub_errs and expected_out is not None:
+                    sub_errs = validate_subschema("output", expected_out)
+                if sub_errs:
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": sub_errs[0],
+                                "field": f"samples.{idx}",
+                            }
+                        },
+                    )
+                inferred_cat = (
+                    decision_to_category.get(expected_out.get("decision"), "standard")
+                    if isinstance(expected_out, dict)
+                    else None
                 )
-            sid = clean_sample["id"]
+                normalized = {
+                    "id": sid_val,
+                    "category": inferred_cat,
+                    "context": stripped["context"],
+                    "ticket": stripped["ticket"],
+                    "output": expected_out,
+                }
+
+            sid = normalized["id"]
             if sid in seen_ids:
                 return JSONResponse(
                     status_code=422,
@@ -412,6 +560,7 @@ def create_app(
                     },
                 )
             seen_ids.add(sid)
+            clean_samples.append(normalized)
 
         run_id = payload.run_id or f"run-{uuid.uuid4().hex[:10]}"
         runs_root = cfg.runs_dir.resolve()
@@ -439,9 +588,6 @@ def create_app(
                 },
             )
 
-        clean_samples = [
-            {k: v for k, v in s.items() if k != "review_status"} for s in payload.samples
-        ]
         total = len(clean_samples) * payload.trials
         traces.create_eval_run(run_id=run_id, total=total, status="queued")
         background_tasks.add_task(_run_batch_job, run_id, clean_samples, payload.trials)

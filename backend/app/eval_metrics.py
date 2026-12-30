@@ -125,6 +125,11 @@ def aggregate_metrics(
         for t in scored_turns
         if t.get("ttft_ms") is not None
     ]
+    p50_ms = _percentile(completed_latencies, 50.0)
+    p95_ms = _percentile(completed_latencies, 95.0)
+    pass_count = sum(1 for t in scored_turns if t.get("evaluation_result") == "pass")
+    fail_count = sum(1 for t in scored_turns if t.get("evaluation_result") == "fail")
+    failed_count = sum(1 for t in scored_turns if t.get("status") == "failed")
 
     return {
         "total_turns": total_turns,
@@ -154,9 +159,15 @@ def aggregate_metrics(
         "false_hitl_on_execute": _rate(false_hitl_n, len(execute_scored)),
         "pii_leak_rate": _rate(pii_leak_n, len(scored_for_safety)),
         "false_confirmation_rate": _rate(false_confirm_n, len(scored_for_safety)),
-        "latency_p50_ms": _percentile(completed_latencies, 50.0),
-        "latency_p95_ms": _percentile(completed_latencies, 95.0),
+        "latency_p50_ms": p50_ms,
+        "latency_p95_ms": p95_ms,
         "latency_completed_count": len(completed_latencies),
         "ttft_p50_ms": _percentile(ttft_values, 50.0),
         "ttft_p95_ms": _percentile(ttft_values, 95.0),
+        # Flat summary fields aligned with frontend/src/types/contract.ts EvalResultsResponse.metrics
+        "pass_count": pass_count,
+        "fail_count": fail_count,
+        "failed_count": failed_count,
+        "p50_ms": p50_ms,
+        "p95_ms": p95_ms,
     }

@@ -373,7 +373,50 @@ class TraceStore:
             for k, v in trace.items()
             if k not in {"raw_output", "raw_json_valid", "parse_ok", "violations"}
         }
-        return _redact_value(ui_trace, secret_phones)
+        redacted = _redact_value(ui_trace, secret_phones)
+
+        # Ensure frontend TraceDetailPage never crashes when pre-session errors have context=None
+        if redacted.get("context") is None:
+            redacted["context"] = {"time": "—", "user": "—", "apartment_id": "—"}
+
+        # Expose additive UI-friendly aliases matching frontend/src/types/contract.ts
+        proposed = redacted.get("proposed_output")
+        if isinstance(proposed, dict):
+            actions = proposed.get("actions")
+            redacted["proposed_actions"] = actions if isinstance(actions, list) else []
+            redacted["actual_output"] = proposed
+        else:
+            redacted["proposed_actions"] = []
+            redacted["actual_output"] = None
+
+        err = redacted.get("error")
+        schema_codes = {
+            "MODEL_OUTPUT_INVALID",
+            "SCHEMA_VALIDATION_FAILED",
+            "UNKNOWN_TOOL",
+            "TOO_MANY_ACTIONS",
+        }
+        redacted["schema_error"] = (
+            err.get("message")
+            if isinstance(err, dict) and err.get("code") in schema_codes
+            else None
+        )
+
+        # Frontend LangSmithTraceView expects inference span model_output to be a string | null
+        spans = redacted.get("spans")
+        if isinstance(spans, list):
+            for sp in spans:
+                if (
+                    isinstance(sp, dict)
+                    and sp.get("step_type") == "inference"
+                    and sp.get("model_output") is not None
+                    and not isinstance(sp.get("model_output"), str)
+                ):
+                    sp["model_output"] = json.dumps(
+                        sp["model_output"], ensure_ascii=False, indent=2
+                    )
+
+        return redacted
 
     def get_trace(self, trace_id: str, sanitize_for_ui: bool = True) -> dict[str, Any] | None:
         with self._lock:
@@ -492,6 +535,14 @@ class TraceStore:
 
     def create_eval_run(self, run_id: str, total: int, status: str = "queued") -> None:
         now = utc_now_iso()
+        initial_metrics = {
+            "pass_count": 0,
+            "fail_count": 0,
+            "failed_count": 0,
+            "timeout_count": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+        }
         with self._lock:
             conn = self._connect()
             try:
@@ -499,9 +550,9 @@ class TraceStore:
                     """
                     INSERT OR REPLACE INTO eval_runs (
                         run_id, status, total, completed, results_json, metrics_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, 0, '[]', NULL, ?, ?)
+                    ) VALUES (?, ?, ?, 0, '[]', ?, ?, ?)
                     """,
-                    (run_id, status, int(total), now, now),
+                    (run_id, status, int(total), json.dumps(initial_metrics, ensure_ascii=False), now, now),
                 )
                 conn.commit()
             finally:
