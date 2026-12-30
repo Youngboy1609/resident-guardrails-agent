@@ -449,11 +449,14 @@ class AgentService:
                     "span_id": _make_span_id("prm"),
                     "parent_span_id": None,
                     "step_type": "build_prompt",
+                    "label": "build_prompt",
                     "started_at": bp_start,
                     "offset_ms": bp_offset_ms,
                     "duration_ms": round((time.perf_counter() - bp_t0) * 1000.0, 3),
                     "status": "failed",
                     "error": err,
+                    "input": {"ticket": ticket},
+                    "output": {"error": err["message"]},
                 }
             )
             return _finalize(

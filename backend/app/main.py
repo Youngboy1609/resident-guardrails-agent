@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -246,8 +247,8 @@ def create_app(
 
         def _execute_one(trial: int, sample_idx: int, sample: dict[str, Any]):
             worker_db = run_dir / f"sandbox_t{trial}_{sample_idx}.db"
-            worker_sandbox = SandboxDB(worker_db)
             try:
+                worker_sandbox = SandboxDB(worker_db)
                 worker_sandbox.reset()
                 req_id = f"{run_id}-{sample['id']}-t{trial}"
                 outcome = service.run_turn(
@@ -349,11 +350,13 @@ def create_app(
                 }
                 return (ungraded_row, compact, result_item)
             finally:
-                try:
-                    if worker_db.exists():
-                        worker_db.unlink()
-                except OSError:
-                    pass
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    p = Path(f"{worker_db}{suffix}")
+                    try:
+                        if p.exists():
+                            p.unlink()
+                    except OSError:
+                        pass
 
         tasks = [
             (trial, idx, sample)
@@ -384,10 +387,15 @@ def create_app(
                         metrics=running_metrics,
                     )
             else:
+                had_error = False
                 with ThreadPoolExecutor(max_workers=concurrency) as pool:
                     futures = [pool.submit(_execute_one, t, i, s) for t, i, s in tasks]
                     for fut in futures:
-                        st, cp, rs = fut.result()
+                        try:
+                            st, cp, rs = fut.result()
+                        except Exception:
+                            had_error = True
+                            continue
                         scored_turns.append(st)
                         compact_rows.append(cp)
                         results.append(rs)
@@ -406,6 +414,8 @@ def create_app(
                             results=results,
                             metrics=running_metrics,
                         )
+                if had_error:
+                    raise RuntimeError("One or more concurrent batch workers failed.")
 
             metrics = aggregate_metrics(
                 scored_turns,

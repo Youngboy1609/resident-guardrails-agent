@@ -367,6 +367,119 @@ def test_day4_eval_batch_concurrency_isolation_and_partial_failure_metrics(tmp_p
     assert bf["completed"] == 1
     assert bf["metrics"]["pass_count"] == 1
     assert bf["metrics"]["error"]["code"] == "INTERNAL_ERROR"
+    assert "boom on second sample" not in bf["metrics"]["error"]["message"]
+
+    # Concurrent partial failure collects ALL completed futures (doesn't drop sample 3!)
+    class ExplodingSecondConcurrentModel(MockModelClient):
+        def __init__(self) -> None:
+            super().__init__()
+
+        def generate(self, messages, context, ticket):
+            if ticket["content"] == examples[1]["ticket"]["content"]:
+                raise RuntimeError("secret concurrent boom")
+            time.sleep(0.03)
+            return super().generate(messages, context, ticket)
+
+    _, client_cf, _, _ = _make_app(tmp_path / "conc_fail", model_client=ExplodingSecondConcurrentModel())
+    rcf = client_cf.post(
+        "/eval/batch",
+        json={"run_id": "fe-conc-fail", "samples": fe_samples[:3], "concurrency": 2, "trials": 1},
+    )
+    assert rcf.status_code == 202
+    bcf = client_cf.get("/eval/results/fe-conc-fail").json()
+    assert bcf["status"] == "failed"
+    assert bcf["completed"] == 2
+    assert bcf["metrics"]["pass_count"] == 2
+    assert "secret concurrent boom" not in bcf["metrics"]["error"]["message"]
+
+    # Confirm sandbox_t*.db files were cleaned up after batch finished
+    run_dir = tmp_path / "conc" / "runs" / "fe-conc-4"
+    assert list(run_dir.glob("sandbox_t*.db*")) == []
+
+
+def test_trace_store_migrates_legacy_db_without_expected_output_column(tmp_path: Path) -> None:
+    import sqlite3
+
+    legacy_db = tmp_path / "legacy_traces.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE traces (
+            trace_id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            run_id TEXT,
+            case_id TEXT,
+            trial INTEGER,
+            session_id TEXT,
+            model_name TEXT,
+            model_version TEXT,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            duration_ms REAL NOT NULL,
+            status TEXT NOT NULL,
+            decision TEXT,
+            final_response TEXT,
+            evaluation_result TEXT,
+            error_json TEXT,
+            context_json TEXT,
+            ticket_json TEXT,
+            generation_config_json TEXT,
+            runtime_config_json TEXT,
+            system_prompt_version TEXT,
+            tool_schema_version TEXT,
+            guardrail_config TEXT NOT NULL DEFAULT 'OFF',
+            guardrail_results_json TEXT NOT NULL DEFAULT '[]',
+            proposed_output_json TEXT,
+            raw_output TEXT,
+            receipts_json TEXT NOT NULL DEFAULT '[]',
+            spans_json TEXT NOT NULL DEFAULT '[]',
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            ttft_ms REAL,
+            tokens_per_second REAL,
+            raw_json_valid INTEGER,
+            parse_ok INTEGER,
+            violations_json TEXT
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = TraceStore(legacy_db)
+    store.save_trace(
+        {
+            "trace_id": "tr-legacy",
+            "request_id": "req-legacy",
+            "run_id": "run-legacy",
+            "started_at": "2026-12-30T00:00:00Z",
+            "duration_ms": 1.0,
+            "status": "success",
+            "expected_output": {"decision": "ask", "reason": "ok", "actions": []},
+        }
+    )
+    loaded = store.get_trace("tr-legacy", sanitize_for_ui=True)
+    assert loaded is not None
+    assert loaded["expected_output"] == {"decision": "ask", "reason": "ok", "actions": []}
+
+
+def test_build_prompt_failure_span_includes_inspector_fields(tmp_path: Path) -> None:
+    examples = _load_examples()
+    app, _, _, traces = _make_app(tmp_path)
+    # Inject forbidden key in context_override to trigger build_prompt failure
+    outcome = app.state.agent_service.run_turn(
+        request_id="req-bp-fail",
+        session_id="demo-a",
+        case_id="BP_FAIL",
+        ticket=examples[0]["ticket"],
+        context_override={"time": "2030-01-01 09:00", "user": "U", "apartment_id": "A", "category": "standard"},
+    )
+    assert outcome.http_status == 500
+    detail = traces.get_trace(outcome.response["trace_id"], sanitize_for_ui=True)
+    bp = next(s for s in detail["spans"] if s["step_type"] == "build_prompt")
+    assert bp["label"] == "build_prompt"
+    assert bp["input"] is not None
+    assert bp["output"] is not None
 
 
 def test_prompt_default_is_v1_2_and_v1_3_has_required_safety_cues() -> None:
