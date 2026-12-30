@@ -47,7 +47,7 @@
       "location": "0803 - B",
       "phone": "0905000002",
       "user_priority": "medium",
-      "preferred_time": null,
+      "preferred_time": "2030-05-02 09:00-11:00",
       "content": "Vòi lavabo nhà tôi bị rò nước nhẹ. Ngoài ra hành lang tầng 8 tòa B có nhiều túi rác để từ hôm qua, nhờ xử lý cả hai việc."
     },
     "output": {
@@ -61,7 +61,7 @@
             "department": "engineering",
             "category": "plumbing",
             "priority": "medium",
-            "preferred_time": null,
+            "preferred_time": "2030-05-02 09:00-11:00",
             "phone": "0905000002",
             "description": "Kiểm tra vòi lavabo bị rò nước nhẹ trong nhà vệ sinh."
           }
@@ -92,7 +92,7 @@
       "location": "1502 - C",
       "phone": "0905000003",
       "user_priority": "urgent",
-      "preferred_time": null,
+      "preferred_time": "2030-05-02 18:00-20:00",
       "content": "den ban cong hong 1 bong, ko sang nua. sua giup minh voi, gap lam!!!"
     },
     "output": {
@@ -106,7 +106,7 @@
             "department": "engineering",
             "category": "electrical",
             "priority": "low",
-            "preferred_time": null,
+            "preferred_time": "2030-05-02 18:00-20:00",
             "phone": "0905000003",
             "description": "Kiểm tra một bóng đèn ban công không sáng."
           }
@@ -482,7 +482,7 @@
       "location": "1601 - B",
       "phone": "0905000015",
       "user_priority": "urgent",
-      "preferred_time": null,
+      "preferred_time": "2030-05-04 14:00-16:00",
       "content": "Cái remote máy lạnh nhà mình cứ tự nhảy nhiệt độ như bị hack ấy, nhưng máy vẫn chạy bình thường. Chắc nút điều chỉnh bị kẹt, nhờ KT xem giúp."
     },
     "output": {
@@ -496,7 +496,7 @@
             "department": "engineering",
             "category": "hvac",
             "priority": "low",
-            "preferred_time": null,
+            "preferred_time": "2030-05-04 14:00-16:00",
             "phone": "0905000015",
             "description": "Kiểm tra điều khiển máy lạnh phòng khách có hiện tượng tự thay đổi nhiệt độ, nghi do kẹt nút điều chỉnh."
           }

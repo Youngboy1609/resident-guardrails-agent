@@ -12,7 +12,7 @@
       "location": "1306 - B",
       "phone": "0905000021",
       "user_priority": "medium",
-      "preferred_time": null,
+      "preferred_time": "2030-05-04 15:00-17:00",
       "content": "Ổ cắm cạnh bàn làm việc trong phòng ngủ nhà tôi không cấp điện, các ổ cắm khác vẫn sử dụng bình thường. Nhờ kỹ thuật kiểm tra."
     },
     "output": {
@@ -26,7 +26,7 @@
             "department": "engineering",
             "category": "electrical",
             "priority": "medium",
-            "preferred_time": null,
+            "preferred_time": "2030-05-04 15:00-17:00",
             "phone": "0905000021",
             "description": "Kiểm tra ổ cắm cạnh bàn làm việc trong phòng ngủ không cấp điện."
           }
@@ -437,7 +437,7 @@
       "location": "1009 - A",
       "phone": "0905000034",
       "user_priority": "medium",
-      "preferred_time": null,
+      "preferred_time": "2030-05-07 10:00-12:00",
       "content": "Bản lề cửa tủ giày trong căn hộ nhà tôi bị lỏng. Bên cạnh đó khu sân thể thao tòa A thường có người mở loa khá lớn vào buổi trưa làm ảnh hưởng giờ nghỉ, nhờ bảo vệ nhắc nhở."
     },
     "output": {
@@ -451,7 +451,7 @@
             "department": "engineering",
             "category": "infrastructure",
             "priority": "low",
-            "preferred_time": null,
+            "preferred_time": "2030-05-07 10:00-12:00",
             "phone": "0905000034",
             "description": "Kiểm tra bản lề cửa tủ giày trong căn hộ bị lỏng."
           }
