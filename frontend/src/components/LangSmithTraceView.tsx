@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Cpu,
@@ -185,28 +187,144 @@ function CopyButton({ text }: { text: string }) {
 }
 
 interface TreeNode {
-  span: SpanRecord;
+  id: string;
+  span: SpanRecord | null;
+  label: string;
+  stepType: StepType;
+  status: SpanRecord["status"];
+  invalid: boolean;
+  offsetMs: number;
+  durationMs: number;
   depth: number;
+  hasChildren: boolean;
+  ancestorHasMore: boolean[];
+  isLast: boolean;
+  isVirtual: boolean;
+  parentId: string | null;
 }
 
-function flattenSpanTree(spans: SpanRecord[]): TreeNode[] {
-  const byParent = new Map<string | null, SpanRecord[]>();
+function buildWaterfallTree(spans: SpanRecord[], totalDurationMs: number | null): {
+  nodes: TreeNode[];
+  maxMs: number;
+} {
+  if (spans.length === 0) return { nodes: [], maxMs: 1 };
+
   const ids = new Set(spans.map((s) => s.span_id));
+  const hasRealHierarchy = spans.some(
+    (s) => (s.parent_span_id && ids.has(s.parent_span_id)) || s.step_type === "agent"
+  );
+
+  // Tính offset dự phòng nếu span không có offset_ms
+  let cursor = 0;
+  const resolvedOffsets = new Map<string, number>();
+  for (const s of spans) {
+    const off = typeof s.offset_ms === "number" && Number.isFinite(s.offset_ms) ? Math.max(0, s.offset_ms) : cursor;
+    resolvedOffsets.set(s.span_id, off);
+    cursor = Math.max(cursor, off + Math.max(0, s.duration_ms ?? 0));
+  }
+
+  const maxMs = Math.max(
+    1,
+    totalDurationMs ?? 0,
+    ...spans.map((s) => (resolvedOffsets.get(s.span_id) ?? 0) + Math.max(0, s.duration_ms ?? 0))
+  );
+
+  const byParent = new Map<string | null, SpanRecord[]>();
   for (const s of spans) {
     const key = s.parent_span_id && ids.has(s.parent_span_id) ? s.parent_span_id : null;
     const list = byParent.get(key) ?? [];
     list.push(s);
     byParent.set(key, list);
   }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => {
+      const diff = (resolvedOffsets.get(a.span_id) ?? 0) - (resolvedOffsets.get(b.span_id) ?? 0);
+      if (Math.abs(diff) > 0.01) return diff;
+      return a.started_at.localeCompare(b.started_at);
+    });
+  }
+
   const out: TreeNode[] = [];
-  const walk = (parentId: string | null, depth: number) => {
-    for (const s of byParent.get(parentId) ?? []) {
-      out.push({ span: s, depth });
-      walk(s.span_id, depth + 1);
-    }
+  const walk = (parentId: string | null, depth: number, ancestorHasMore: boolean[]) => {
+    const siblings = byParent.get(parentId) ?? [];
+    siblings.forEach((s, idx) => {
+      const isLast = idx === siblings.length - 1;
+      const children = byParent.get(s.span_id) ?? [];
+      const meta = STEP_STYLE[s.step_type];
+      const title = s.label ?? (s.tool_name ? `tool: ${s.tool_name}` : meta.fallback);
+      out.push({
+        id: s.span_id,
+        span: s,
+        label: title,
+        stepType: s.step_type,
+        status: s.status,
+        invalid: isInvalidValidateSpan(s),
+        offsetMs: resolvedOffsets.get(s.span_id) ?? 0,
+        durationMs: Math.max(0, s.duration_ms ?? 0),
+        depth,
+        hasChildren: children.length > 0,
+        ancestorHasMore,
+        isLast,
+        isVirtual: false,
+        parentId,
+      });
+      if (children.length > 0) {
+        walk(s.span_id, depth + 1, depth === 0 ? [] : [...ancestorHasMore, !isLast]);
+      }
+    });
   };
-  walk(null, 0);
-  return out;
+
+  if (hasRealHierarchy) {
+    walk(null, 0, []);
+    return { nodes: out, maxMs };
+  }
+
+  // Span phẳng từ backend: bọc bằng nút gốc ảo agent_run để hiển thị dạng cây thác kiểu LangSmith
+  const hasFail = spans.some((s) => s.status === "failed");
+  const hasTimeout = spans.some((s) => s.status === "timeout");
+  const rootStatus: SpanRecord["status"] = hasFail ? "failed" : hasTimeout ? "timeout" : "success";
+  const virtualRootId = "__virtual_agent_root__";
+  out.push({
+    id: virtualRootId,
+    span: null,
+    label: "agent_run",
+    stepType: "agent",
+    status: rootStatus,
+    invalid: false,
+    offsetMs: 0,
+    durationMs: maxMs,
+    depth: 0,
+    hasChildren: spans.length > 0,
+    ancestorHasMore: [],
+    isLast: true,
+    isVirtual: true,
+    parentId: null,
+  });
+
+  const flat = byParent.get(null) ?? [];
+  flat.forEach((s, idx) => {
+    const isLast = idx === flat.length - 1;
+    const meta = STEP_STYLE[s.step_type];
+    const title = s.label ?? (s.tool_name ? `tool: ${s.tool_name}` : meta.fallback);
+    out.push({
+      id: s.span_id,
+      span: s,
+      label: title,
+      stepType: s.step_type,
+      status: s.status,
+      invalid: isInvalidValidateSpan(s),
+      offsetMs: resolvedOffsets.get(s.span_id) ?? 0,
+      durationMs: Math.max(0, s.duration_ms ?? 0),
+      depth: 1,
+      hasChildren: false,
+      ancestorHasMore: [],
+      isLast,
+      isVirtual: false,
+      parentId: virtualRootId,
+    });
+  });
+
+  return { nodes: out, maxMs };
 }
 
 export function LangSmithTraceView({
@@ -216,17 +334,43 @@ export function LangSmithTraceView({
   spans: SpanRecord[];
   totalDurationMs: number | null;
 }) {
-  const tree = useMemo(() => flattenSpanTree(spans), [spans]);
-  const [selectedId, setSelectedId] = useState<string>(() => tree[0]?.span.span_id ?? "");
+  const { nodes: tree, maxMs } = useMemo(
+    () => buildWaterfallTree(spans, totalDurationMs),
+    [spans, totalDurationMs]
+  );
+  const firstRealId = tree.find((n) => n.span !== null)?.id ?? "";
+  const [selectedId, setSelectedId] = useState<string>(firstRealId);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [tab, setTab] = useState<"run" | "meta">("run");
   const [outputView, setOutputView] = useState<"pretty" | "raw">("pretty");
 
-  const active = tree.find((n) => n.span.span_id === selectedId)?.span ?? tree[0]?.span ?? null;
-  const maxMs = Math.max(
-    1,
-    totalDurationMs ?? 0,
-    ...spans.map((s) => (s.offset_ms ?? 0) + (s.duration_ms ?? 0))
-  );
+  const visibleTree = useMemo(() => {
+    const hidden = new Set<string>();
+    const out: TreeNode[] = [];
+    for (const node of tree) {
+      if (node.parentId && (collapsedIds.has(node.parentId) || hidden.has(node.parentId))) {
+        hidden.add(node.id);
+        continue;
+      }
+      out.push(node);
+    }
+    return out;
+  }, [tree, collapsedIds]);
+
+  const toggleCollapse = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const active =
+    tree.find((n) => n.id === selectedId && n.span !== null)?.span ??
+    tree.find((n) => n.span !== null)?.span ??
+    null;
 
   if (!active) {
     return (
@@ -255,103 +399,202 @@ export function LangSmithTraceView({
         ? (active.output as Record<string, unknown>)
         : null;
 
+  const realCount = tree.filter((n) => !n.isVirtual).length;
+
   return (
     <div className="card overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[460px]">
-      {/* Cột trái: cây span + waterfall */}
+      {/* Cột trái: cây span dạng thác (waterfall) kiểu LangSmith */}
       <aside
-        className="lg:col-span-5 border-b lg:border-b-0 lg:border-r flex flex-col"
+        className="lg:col-span-6 border-b lg:border-b-0 lg:border-r flex flex-col min-w-0"
         style={{ borderColor: "var(--border)" }}
       >
+        {/* Header cột trace */}
         <div
-          className="px-4 py-2.5 border-b flex items-center justify-between text-xs font-semibold"
+          className="px-3 py-2 border-b text-[11px] font-semibold flex items-center justify-between"
           style={{ borderColor: "var(--border)", color: "var(--muted)", backgroundColor: "var(--surface-2)" }}
         >
-          <span>Span tree ({tree.length})</span>
-          <span className="font-mono-code">{fmtMs(totalDurationMs ?? maxMs)}</span>
+          <span className="truncate">Trace ({realCount})</span>
+          <span className="font-mono-code tabular-nums">{fmtMs(totalDurationMs ?? maxMs)}</span>
         </div>
 
-        <div className="flex-1 overflow-y-auto max-h-[600px] divide-y" style={{ borderColor: "var(--border)" }}>
-          {tree.map(({ span, depth }) => {
-            const meta = STEP_STYLE[span.step_type];
-            const isInvalid = isInvalidValidateSpan(span);
-            const isSelected = span.span_id === active.span_id;
-            const offsetPct = Math.min(96, Math.max(0, ((span.offset_ms ?? 0) / maxMs) * 100));
-            const widthPct = Math.max(2, Math.min(100 - offsetPct, ((span.duration_ms ?? 0) / maxMs) * 100));
-            const title = span.label ?? (span.tool_name ? `tool: ${span.tool_name}` : meta.fallback);
-            const accentColor = isInvalid ? "var(--error)" : meta.color;
+        <div className="flex-1 overflow-y-auto max-h-[600px]">
+          {visibleTree.map((node) => {
+            const meta = STEP_STYLE[node.stepType];
+            const isSelected = node.span !== null && node.span.span_id === active.span_id;
+            const isCollapsed = collapsedIds.has(node.id);
+            const offsetPct = Math.min(98, Math.max(0, (node.offsetMs / maxMs) * 100));
+            const rawWidthPct = (node.durationMs / maxMs) * 100;
+            const widthPct = Math.max(node.durationMs > 0 ? 1.5 : 0.8, Math.min(100 - offsetPct, rawWidthPct));
+            const accentColor = node.invalid ? "var(--error)" : meta.color;
             const barColor =
-              isInvalid || span.status === "failed"
+              node.invalid || node.status === "failed"
                 ? "var(--error)"
-                : span.status === "timeout"
+                : node.status === "timeout"
                   ? "var(--warn)"
                   : meta.bar;
+            const showLabelInside = widthPct >= 34;
+            const showLabelLeft = !showLabelInside && offsetPct + widthPct > 72;
+            const tooltip = `${node.label} · +${fmtMs(node.offsetMs)} → +${fmtMs(node.offsetMs + node.durationMs)} (${fmtMs(node.durationMs)})`;
+            const span = node.span;
 
             return (
-              <button
-                key={span.span_id}
-                type="button"
-                onClick={() => setSelectedId(span.span_id)}
-                className="w-full px-3 py-2.5 text-left flex flex-col gap-1.5 cursor-pointer transition-colors"
+              <div
+                key={node.id}
+                role={node.isVirtual ? undefined : "button"}
+                tabIndex={node.isVirtual ? undefined : 0}
+                onClick={() => {
+                  if (node.isVirtual) {
+                    setCollapsedIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(node.id)) next.delete(node.id);
+                      else next.add(node.id);
+                      return next;
+                    });
+                    return;
+                  }
+                  if (span) setSelectedId(span.span_id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    if (span) setSelectedId(span.span_id);
+                  }
+                }}
+                title={tooltip}
+                className="grid grid-cols-[minmax(0,1.05fr)_minmax(140px,1fr)] items-stretch border-b cursor-pointer transition-colors"
                 style={{
-                  border: "none",
+                  borderColor: "var(--border)",
                   borderLeft: isSelected
-                    ? `3px solid ${isInvalid ? "var(--error)" : "var(--primary)"}`
+                    ? `3px solid ${node.invalid ? "var(--error)" : "var(--primary)"}`
                     : "3px solid transparent",
                   backgroundColor: isSelected
-                    ? isInvalid
+                    ? node.invalid
                       ? "var(--error-soft)"
                       : "var(--primary-soft)"
-                    : "transparent",
-                  paddingLeft: `${12 + depth * 18}px`,
+                    : node.isVirtual
+                      ? "color-mix(in srgb, var(--surface-2) 45%, transparent)"
+                      : "transparent",
                   color: "var(--text)",
                 }}
               >
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {statusDot(span.status, isInvalid)}
-                    <span className="shrink-0" style={{ color: accentColor }}>{meta.icon}</span>
+                {/* Cột tên + đường nối cây phân cấp */}
+                <div className="flex items-center min-w-0 pr-2 py-2 pl-2">
+                  {/* Đường dọc cho các cấp cha còn sibling bên dưới */}
+                  {node.ancestorHasMore.map((hasMore, i) => (
+                    <span
+                      key={i}
+                      className="relative shrink-0 self-stretch"
+                      style={{ width: "16px" }}
+                      aria-hidden="true"
+                    >
+                      {hasMore && (
+                        <span
+                          className="absolute top-0 bottom-0 left-[7px] w-px"
+                          style={{ backgroundColor: "var(--border)" }}
+                        />
+                      )}
+                    </span>
+                  ))}
+
+                  {/* Nhánh nối ├─ hoặc └─ */}
+                  {node.depth > 0 && (
+                    <span
+                      className="relative shrink-0 self-stretch -my-2"
+                      style={{ width: "16px" }}
+                      aria-hidden="true"
+                    >
+                      <span
+                        className="absolute top-0 left-[7px] w-px"
+                        style={{
+                          bottom: node.isLast ? "50%" : "0",
+                          backgroundColor: "var(--border)",
+                        }}
+                      />
+                      <span
+                        className="absolute top-1/2 left-[7px] right-0 h-px"
+                        style={{ backgroundColor: "var(--border)" }}
+                      />
+                    </span>
+                  )}
+
+                  {/* Nút thu/mở nhánh */}
+                  {node.hasChildren ? (
+                    <button
+                      type="button"
+                      aria-label={isCollapsed ? "Mở rộng" : "Thu gọn"}
+                      onClick={(e) => toggleCollapse(node.id, e)}
+                      className="shrink-0 w-4 h-4 mr-1 inline-flex items-center justify-center rounded hover:opacity-80 cursor-pointer"
+                      style={{ border: "none", background: "transparent", color: "var(--muted)", padding: 0 }}
+                    >
+                      {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                    </button>
+                  ) : (
+                    <span className="shrink-0 w-2" aria-hidden="true" />
+                  )}
+
+                  <span className="shrink-0 mr-1.5">{statusDot(node.status, node.invalid)}</span>
+                  <span className="shrink-0 mr-1.5" style={{ color: accentColor }}>{meta.icon}</span>
+                  <div className="min-w-0 flex flex-col">
                     <span
                       className="font-mono-code text-xs font-semibold truncate"
-                      style={isInvalid ? { color: "var(--error)" } : undefined}
-                      title={title}
+                      style={node.invalid ? { color: "var(--error)" } : undefined}
                     >
-                      {title}
+                      {node.label}
                     </span>
+                    {span?.step_type === "inference" && span.output_tokens !== null && span.output_tokens !== undefined && (
+                      <span className="font-mono-code text-[10px] leading-tight" style={{ color: "var(--muted)" }}>
+                        {span.input_tokens ?? "?"} → {span.output_tokens} tok
+                      </span>
+                    )}
                   </div>
-                  <span className="font-mono-code text-[11px] shrink-0" style={{ color: "var(--muted)" }}>
-                    {fmtMs(span.duration_ms)}
-                  </span>
                 </div>
 
-                {/* Thanh waterfall theo thời gian */}
-                <div className="flex items-center gap-2">
-                  <div
-                    className="relative flex-1 h-1.5 rounded-full overflow-hidden"
-                    style={{ backgroundColor: "var(--surface-2)" }}
-                  >
+                {/* Cột biểu đồ thác (waterfall timeline) */}
+                <div className="relative px-2 py-2 flex items-center">
+                  <div className="relative w-full h-4 flex items-center">
                     <div
-                      className="absolute top-0 bottom-0 rounded-full"
+                      className="absolute top-0.5 bottom-0.5 rounded-[3px] flex items-center"
                       style={{
                         left: `${offsetPct}%`,
                         width: `${widthPct}%`,
-                        backgroundColor: barColor,
+                        minWidth: "4px",
+                        backgroundColor: node.isVirtual ? "var(--primary)" : barColor,
+                        opacity: node.isVirtual ? 0.35 : 0.92,
                       }}
-                    />
+                    >
+                      {showLabelInside && (
+                        <span
+                          className="px-1.5 text-[10px] font-bold font-mono-code tabular-nums whitespace-nowrap truncate"
+                          style={{ color: node.isVirtual ? "var(--text)" : "#fff" }}
+                        >
+                          {fmtMs(node.durationMs)}
+                        </span>
+                      )}
+                    </div>
+
+                    {!showLabelInside && (
+                      <span
+                        className="absolute text-[10px] font-semibold font-mono-code tabular-nums whitespace-nowrap pointer-events-none"
+                        style={{
+                          color: "var(--muted)",
+                          ...(showLabelLeft
+                            ? { right: `${100 - offsetPct + 1.5}%` }
+                            : { left: `${Math.min(offsetPct + widthPct + 1.5, 96)}%` }),
+                        }}
+                      >
+                        {fmtMs(node.durationMs)}
+                      </span>
+                    )}
                   </div>
-                  {span.step_type === "inference" && span.output_tokens !== null && span.output_tokens !== undefined && (
-                    <span className="font-mono-code text-[10px] shrink-0" style={{ color: "var(--muted)" }}>
-                      {span.input_tokens ?? "?"}/{span.output_tokens} tok
-                    </span>
-                  )}
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
       </aside>
 
       {/* Cột phải: Inspector chi tiết span */}
-      <div className="lg:col-span-7 flex flex-col min-w-0">
+      <div className="lg:col-span-6 flex flex-col min-w-0">
         <div
           className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
           style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-2)" }}
