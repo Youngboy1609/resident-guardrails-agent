@@ -9,7 +9,7 @@ export type Priority = "low" | "medium" | "high" | "urgent";
 export interface TicketInput {
   request_type: RequestType;
   location: string;
-  phone: string;
+  phone: string | null;
   user_priority: Priority;
   preferred_time: string | null;
   content: string;

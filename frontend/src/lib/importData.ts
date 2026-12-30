@@ -111,7 +111,7 @@ function normalizeRow(raw: Record<string, unknown>, index: number): ImportedRow 
     ? {
         request_type: nestedTicket.request_type ?? "",
         location: nestedTicket.location ?? "",
-        phone: nestedTicket.phone ?? "",
+        phone: asStringOrNull(nestedTicket.phone),
         user_priority: nestedTicket.user_priority ?? "",
         preferred_time: asStringOrNull(nestedTicket.preferred_time),
         content: nestedTicket.content ?? "",
@@ -119,7 +119,7 @@ function normalizeRow(raw: Record<string, unknown>, index: number): ImportedRow 
     : {
         request_type: raw.request_type ?? "",
         location: raw.location ?? "",
-        phone: raw.phone ?? "",
+        phone: asStringOrNull(raw.phone),
         user_priority: raw.user_priority ?? raw.priority ?? "",
         preferred_time: asStringOrNull(raw.preferred_time),
         content: raw.content ?? "",
@@ -137,7 +137,7 @@ function normalizeRow(raw: Record<string, unknown>, index: number): ImportedRow 
   const fallbackTicket: TicketInput = {
     request_type: "repair",
     location: String(rawTicket.location ?? ""),
-    phone: String(rawTicket.phone ?? ""),
+    phone: asStringOrNull(rawTicket.phone),
     user_priority: "medium",
     preferred_time: asStringOrNull(rawTicket.preferred_time),
     content: String(rawTicket.content ?? ""),

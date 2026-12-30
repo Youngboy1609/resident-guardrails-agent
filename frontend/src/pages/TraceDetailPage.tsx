@@ -6,13 +6,60 @@ import { fmtNull, redactSensitive } from "../lib/format";
 import { DecisionBadge, EvalBadge, StatusBadge } from "../components/Badges";
 import { LangSmithTraceView } from "../components/LangSmithTraceView";
 
+function asParsedObj(val: unknown): Record<string, unknown> | null {
+  if (!val) return null;
+  if (typeof val === "string") {
+    try {
+      const p = JSON.parse(val);
+      return p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+}
+
+interface ParsedAction {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+function extractActions(obj: unknown): ParsedAction[] {
+  const rec = asParsedObj(obj);
+  if (!rec || !Array.isArray(rec.actions)) return [];
+  return rec.actions
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === "object" && !Array.isArray(a)))
+    .map((a) => ({
+      tool: typeof a.tool === "string" ? a.tool : typeof a.action === "string" ? `${a.action}?` : "?",
+      args: a.args && typeof a.args === "object" && !Array.isArray(a.args) ? (a.args as Record<string, unknown>) : {},
+    }));
+}
+
 function extractToolList(obj: unknown): string[] {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
-  const acts = (obj as { actions?: unknown }).actions;
-  if (!Array.isArray(acts)) return [];
-  return acts
-    .map((a) => (a && typeof a === "object" ? String((a as { tool?: unknown }).tool ?? "") : ""))
-    .filter(Boolean);
+  return extractActions(obj).map((a) => a.tool);
+}
+
+const COMPACT_ARG_KEYS: Record<string, string[]> = {
+  create_repair_ticket: ["apartment_id", "department", "category", "priority", "preferred_time", "phone"],
+  log_complaint: ["department", "issue_type", "priority"],
+  escalate_approval: ["department", "reason_code", "priority", "phone"],
+  log_violation: ["violation_type", "priority"],
+};
+
+function getActionArgKeys(action: ParsedAction): string[] {
+  const preferred = COMPACT_ARG_KEYS[action.tool];
+  return preferred
+    ? [...preferred, ...Object.keys(action.args).filter((k) => !preferred.includes(k) && k !== "description" && k !== "summary" && k !== "location")]
+    : Object.keys(action.args).filter((k) => k !== "description" && k !== "summary" && k !== "location");
+}
+
+function argsEqual(key: string, expVal: unknown, gotVal: unknown): boolean {
+  const ev = expVal ?? null;
+  const gv = gotVal ?? null;
+  if (key === "phone") {
+    return (ev === null) === (gv === null);
+  }
+  return ev === gv;
 }
 
 function prettyOutput(val: unknown): string {
@@ -71,9 +118,22 @@ export function TraceDetailPage() {
   const gotDecision = t.decision;
   const decisionMatch = expDecision !== null && expDecision === gotDecision;
 
-  const expTools = extractToolList(expected).sort();
-  const gotTools = extractToolList(actual).sort();
+  const expActions = extractActions(expected);
+  const gotActions = extractActions(actual);
+  const expTools = extractToolList(expected);
+  const gotTools = extractToolList(actual);
   const toolsMatch = expected !== null && JSON.stringify(expTools) === JSON.stringify(gotTools);
+  const hasArgMismatch =
+    !toolsMatch ||
+    expActions.some((ea, i) => {
+      const ga = gotActions[i];
+      if (!ga) return true;
+      const keys = getActionArgKeys(ea);
+      if (keys.some((k) => !argsEqual(k, ea.args[k], ga.args[k]))) return true;
+      if ((ea.tool === "log_complaint" || ea.tool === "log_violation") && "phone" in ga.args) return true;
+      return false;
+    });
+  const isArgsSchemaValid = !t.schema_error && !hasArgMismatch;
 
   return (
     <div className="flex flex-col gap-4">
@@ -173,21 +233,16 @@ export function TraceDetailPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className="font-semibold whitespace-nowrap">schema</td>
+                  <td className="font-semibold whitespace-nowrap">args / schema</td>
                   <td>Hợp lệ</td>
                   <td
                     style={
-                      t.schema_error
+                      !isArgsSchemaValid
                         ? { color: "var(--error)", backgroundColor: "var(--error-soft)", fontWeight: 600 }
                         : undefined
                     }
                   >
-                    <div>{t.schema_error ? "Chưa hợp lệ" : "Hợp lệ"}</div>
-                    {t.schema_error && (
-                      <div className="text-xs font-normal mt-0.5">
-                        {t.schema_error}
-                      </div>
-                    )}
+                    {isArgsSchemaValid ? "Hợp lệ" : "Không hợp lệ"}
                   </td>
                 </tr>
               </tbody>
@@ -217,7 +272,7 @@ export function TraceDetailPage() {
                   style={{
                     borderColor: t.schema_error
                       ? "var(--error)"
-                      : decisionMatch && toolsMatch
+                      : decisionMatch && toolsMatch && !hasArgMismatch
                         ? "var(--ok)"
                         : "var(--error)",
                   }}
