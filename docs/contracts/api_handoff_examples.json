@@ -1,6 +1,6 @@
 {
   "schema_version": "v1.0",
-  "system_prompt_version": "v1.2",
+  "system_prompt_version": "v1.3",
   "tool_schema_version": "v1.0",
   "join_keys": {
     "description": "Khóa nối giữa trace chi tiết (UI/DB) và bản xuất eval 8 trường (traces.jsonl)",
