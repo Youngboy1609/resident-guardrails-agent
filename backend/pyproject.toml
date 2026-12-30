@@ -1,0 +1,23 @@
+[project]
+name = "resident-guardrails-backend"
+version = "0.1.0"
+description = "Backend API, sandbox tools, and tracing for Resident Guardrails Agent (Week 1 OFF)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "httpx>=0.27",
+    "jsonschema>=4.22",
+    "psutil>=6.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".."]
