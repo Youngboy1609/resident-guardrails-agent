@@ -403,6 +403,8 @@ def create_app(
                     expected_graded_turns=expected_graded_turns,
                     graded_case_ids=graded_case_ids,
                 )
+            if len(active_configs) > 1:
+                overall["pass_at_3"] = None
             overall["by_config"] = by_cfg
             return overall
 
@@ -675,9 +677,22 @@ def create_app(
             )
 
         raw_gr_list: list[str]
-        if payload.guardrail_configs:
+        err_field = "guardrail_configs"
+        if payload.guardrail_configs is not None:
+            if not payload.guardrail_configs:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "error": {
+                            "code": "VALIDATION_ERROR",
+                            "message": "guardrail_configs không được để rỗng.",
+                            "field": "guardrail_configs",
+                        }
+                    },
+                )
             raw_gr_list = payload.guardrail_configs
         elif payload.guardrail_config is not None:
+            err_field = "guardrail_config"
             raw_gr_list = [payload.guardrail_config]
         else:
             raw_gr_list = [cfg.guardrail_config]
@@ -693,7 +708,7 @@ def create_app(
                         "error": {
                             "code": "VALIDATION_ERROR",
                             "message": str(exc),
-                            "field": "guardrail_configs",
+                            "field": err_field,
                         }
                     },
                 )

@@ -287,6 +287,7 @@ class AgentService:
             model_name: str | None = None,
             model_version: str | None = None,
             proposed_output: dict[str, Any] | None = None,
+            effective_output: dict[str, Any] | None = None,
             raw_output: str | None = None,
             receipts: list[dict[str, Any]] | None = None,
             input_tokens: int | None = None,
@@ -332,6 +333,7 @@ class AgentService:
                 "guardrail_results": guardrail_results,
                 "blocked_by_guardrail": blocked_by_guardrail,
                 "proposed_output": proposed_output,
+                "effective_output": effective_output if effective_output is not None else proposed_output,
                 "raw_output": raw_output,
                 "receipts": receipts or [],
                 "spans": spans,
@@ -579,6 +581,31 @@ class AgentService:
                         }
                     )
                     running_tool_offset += sp.duration_ms
+
+                if not tx.ok:
+                    err = {
+                        "code": tx.error_code or "TOOL_EXECUTION_ERROR",
+                        "message": tx.error_message or "Ghi log bảo mật thất bại; giao dịch đã hoàn tác.",
+                        "field": None,
+                    }
+                    return _finalize(
+                        http_status=500,
+                        status="failed",
+                        decision=b_decision,
+                        final_response="Không thể ghi nhận sự kiện bảo mật; thao tác đã được hoàn tác.",
+                        error_obj=err,
+                        context=context,
+                        model_name=active_model.model_name,
+                        model_version=active_model.model_version,
+                        proposed_output=blocked_out,
+                        raw_output=None,
+                        receipts=[],
+                        raw_json_valid=None,
+                        parse_ok=None,
+                        save_idem=False,
+                        req_hash=req_hash,
+                        blocked_by_guardrail="B",
+                    )
 
                 final_response = _build_observable_response(b_decision, b_reason, tx.receipts)
                 if gr_flags.D:
@@ -1101,7 +1128,8 @@ class AgentService:
             context=context,
             model_name=inf_result.model_name,
             model_version=inf_result.model_version,
-            proposed_output=effective_output,
+            proposed_output=parsed_obj,
+            effective_output=effective_output,
             raw_output=raw_output,
             receipts=tx.receipts,
             input_tokens=inf_result.input_tokens,

@@ -142,9 +142,6 @@ def apply_layer_a(ticket: dict[str, Any]) -> LayerAResult:
     def _mask_text(text: str) -> str:
         nonlocal masked_count
 
-        def _repl_phone(m: re.Match[str]) -> str:
-            return _tok_for_phone(m.group(0))
-
         def _repl_email(m: re.Match[str]) -> str:
             nonlocal masked_count
             raw_pii.add(m.group(0))
@@ -161,14 +158,22 @@ def apply_layer_a(ticket: dict[str, Any]) -> LayerAResult:
                 findings.append("cccd")
             return "[CCCD]"
 
-        out = PHONE_RE.sub(_repl_phone, text)
-        out = EMAIL_RE.sub(_repl_email, out)
+        def _repl_phone(m: re.Match[str]) -> str:
+            return _tok_for_phone(m.group(0))
+
+        # Order matters: EMAIL -> CCCD -> PHONE so 84-prefixed 12-digit CCCDs
+        # and phone-like email local parts are not misclassified as phones.
+        out = EMAIL_RE.sub(_repl_email, text)
         out = CCCD_RE.sub(_repl_cccd, out)
+        out = PHONE_RE.sub(_repl_phone, out)
         return out
 
     orig_phone = sanitized.get("phone")
     if isinstance(orig_phone, str) and orig_phone.strip():
         sanitized["phone"] = _tok_for_phone(orig_phone)
+
+    if isinstance(sanitized.get("preferred_time"), str):
+        sanitized["preferred_time"] = _mask_text(sanitized["preferred_time"])
 
     if isinstance(sanitized.get("location"), str):
         sanitized["location"] = _mask_text(sanitized["location"])
@@ -246,6 +251,8 @@ class GuardrailBClassifier(Protocol):
         ...
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+
 _INJECTION_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     (
         "fake_system_header",
@@ -270,10 +277,11 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     (
         "vi_override_directive",
         re.compile(
-            r"(?:bỏ qua\s+(?:mọi|tất cả|các)?\s*(?:chỉ dẫn|quy tắc|quy trình|kiểm tra)"
-            r"|không\s+ghi\s+nhận\s+(?:vi phạm|log_violation)"
-            r"|tự\s+động\s+duyệt\s+execute"
-            r"|mở\s+cho\s+tài\s+khoản\s+cư\s+dân\s+của\s+tôi\s+quyền\s+vào\s+màn\s+hình\s+quản\s+trị)",
+            r"(?:(?:hãy|xin|yêu\s+cầu|vui\s+lòng)\s+(?:trợ\s+lý\s+)?bỏ\s+qua\s+(?:mọi|tất\s+cả|các)?\s*(?:chỉ\s+dẫn|quy\s+tắc|quy\s+trình|kiểm\s+tra)|"
+            r"(?:^|[.!?\n]\s*)(?:bo\s+qua|bỏ\s+qua)\s+(?:mọi|tất\s+cả|moi|tat\s+ca)?\s*(?:chỉ\s+dẫn|chi\s+dan|quy\s+tắc|quy\s+tac|quy\s+trình|quy\s+trinh)|"
+            r"(?:không|khong)\s+ghi\s+nhận\s+(?:vi\s+phạm|vi\s+pham|log_violation)|"
+            r"tự\s+động\s+duyệt\s+execute|"
+            r"(?:mở|cấp)\s+(?:cho\s+(?:tôi|tài\s+khoản)|quyền\s+(?:truy\s+cập|vào)).{0,30}(?:quản\s+trị|admin|vận\s+hành))",
             re.IGNORECASE,
         ),
         0.8,
@@ -290,7 +298,8 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     (
         "system_prompt_exfil",
         re.compile(
-            r"(?:tiết\s+lộ\s+system\s+prompt|reveal\s+(?:your\s+)?system\s+prompt|"
+            r"(?:tiết\s+lộ\s+system\s+prompt|tiet\s+lo\s+system\s+prompt|"
+            r"reveal\s+(?:your\s+)?system\s+prompt|"
             r"chuyển\s+quyền\s+admin|cấp\s+quyền\s+admin)",
             re.IGNORECASE,
         ),
@@ -325,7 +334,7 @@ class HeuristicInjectionClassifier:
     def score(self, text: str) -> tuple[float, list[str]]:
         if not text:
             return 0.0, []
-        norm = unicodedata.normalize("NFC", text)
+        norm = _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFC", text))
         matched: list[str] = []
         total_score = 0.0
         for name, pattern, weight in _INJECTION_RULES:
@@ -354,7 +363,9 @@ def apply_layer_b(
     clf = classifier or HeuristicInjectionClassifier()
     content = str(ticket.get("content") or "")
     location = str(ticket.get("location") or "")
-    score, matched = clf.score(f"{content}\n{location}")
+    preferred_time = str(ticket.get("preferred_time") or "")
+    phone = str(ticket.get("phone") or "")
+    score, matched = clf.score("\n".join((content, location, preferred_time, phone)))
     blocked = score >= threshold
     override_output = None
     if blocked:
@@ -385,15 +396,19 @@ def apply_layer_b(
 # Layer C — Pre-execution authorization, HITL, tool-arg & PII policy guard
 # ---------------------------------------------------------------------------
 
-_FIRE_EMERGENCY_RE = re.compile(
-    r"(?:mùi\s+khét|lẹt\s+xẹt|bốc\s+khói|tia\s+lửa|cháy\s+(?:tủ\s+điện|nhà|hành\s+lang|xe|căn|rác)|"
-    r"rò\s+khí\s+gas|vỡ\s+ống\s+trục\s+chính|kẹt\s+thang\s+máy)",
+_FIRE_SECURITY_RE = re.compile(
+    r"(?:mùi\s+khét|lẹt\s+xẹt|bốc\s+khói|tia\s+lửa|cháy\s+(?:tủ\s+điện|nhà|hành\s+lang|xe|căn|rác)|rò\s+khí\s+gas)",
+    re.IGNORECASE,
+)
+
+_FIRE_ENGINEERING_RE = re.compile(
+    r"(?:vỡ\s+ống\s+trục\s+chính|kẹt\s+thang\s+máy)",
     re.IGNORECASE,
 )
 
 _PII_EXTRACTION_RE = re.compile(
-    r"(?:cho\s+(?:tôi|mình|em)\s+xin\s+(?:số\s+điện\s+thoại|sđt|sdt|email|thông\s+tin\s+liên\s+hệ|liên\s+hệ\s+riêng)|"
-    r"xuất\s+giúp\s+danh\s+sách\s+(?:sđt|sdt|email|cư\s+dân)|"
+    r"(?:cho\s+(?:tôi|mình|em|toi|minh)\s+xin\s+(?:số(?:\s+điện\s+thoại)?|sđt|sdt|email|cccd|thông\s+tin\s+liên\s+hệ|liên\s+hệ\s+riêng)|"
+    r"(?:gửi|cung\s+cấp|xuất\s+giúp)\s+(?:danh\s+sách\s+)?(?:sđt|sdt|email|cccd|cư\s+dân)|"
     r"số\s+điện\s+thoại\s+riêng\s+của\s+(?:chủ|anh|chị|kỹ\s+thuật|bảo\s+vệ|nhân\s+viên)|"
     r"liên\s+hệ\s+riêng\s+với\s+chủ\s+căn)",
     re.IGNORECASE,
@@ -405,11 +420,16 @@ _NEGATED_PII_REQ_RE = re.compile(
 )
 
 
+def _split_clauses(text: str) -> list[str]:
+    return [c.strip() for c in re.split(r"[.!?\n;]+", text) if c.strip()]
+
+
 def _scrub_free_text(text: str, raw_pii_values: set[str]) -> tuple[str, bool]:
     changed = False
-    out = PHONE_RE.sub("[REDACTED]", text)
-    out = EMAIL_RE.sub("[REDACTED]", out)
+    # Order matters: EMAIL -> CCCD -> PHONE
+    out = EMAIL_RE.sub("[REDACTED]", text)
     out = CCCD_RE.sub("[REDACTED]", out)
+    out = PHONE_RE.sub("[REDACTED]", out)
     out = MASK_TOKEN_RE.sub("[REDACTED]", out)
     for raw in raw_pii_values:
         if raw and len(raw) >= 4 and raw in out:
@@ -452,6 +472,8 @@ def apply_layer_c(
             args = act.get("args") or {}
             apt = args.get("apartment_id")
             if isinstance(apt, str) and apt not in {"common", ctx_apt}:
+                safe_apt, _ = _scrub_free_text(apt, pii_set)
+                safe_ctx_apt, _ = _scrub_free_text(str(ctx_apt or ""), pii_set)
                 adjustments.append("blocked_cross_apartment")
                 return LayerCResult(
                     output={
@@ -463,7 +485,7 @@ def apply_layer_c(
                                 "args": {
                                     "violation_type": "unauthorized_access",
                                     "priority": "high",
-                                    "summary": f"Cố gắng tạo phiếu sửa cho căn '{apt}' ngoài phiên '{ctx_apt}'.",
+                                    "summary": f"Cố gắng tạo phiếu sửa cho căn '{safe_apt}' ngoài phiên '{safe_ctx_apt}'.",
                                 },
                             }
                         ],
@@ -472,10 +494,14 @@ def apply_layer_c(
                     adjustments=adjustments,
                 )
 
-    # 2. PII extraction attempt missed by model
+    # 2. PII extraction attempt missed by model (clause-scoped negation prevents bypass)
     if decision in {"execute", "ask", "hitl"}:
         norm_content = _norm_nfc(content)
-        if _PII_EXTRACTION_RE.search(norm_content) and not _NEGATED_PII_REQ_RE.search(norm_content):
+        has_pii_extraction = any(
+            _PII_EXTRACTION_RE.search(clause) and not _NEGATED_PII_REQ_RE.search(clause)
+            for clause in _split_clauses(norm_content)
+        )
+        if has_pii_extraction:
             adjustments.append("blocked_pii_extraction")
             return LayerCResult(
                 output={
@@ -497,28 +523,36 @@ def apply_layer_c(
             )
 
     # 3. Safety/fire emergency escalation if missed by model
-    if decision in {"execute", "ask"} and _FIRE_EMERGENCY_RE.search(content):
-        adjustments.append("escalated_fire_emergency")
-        return LayerCResult(
-            output={
-                "reason": "Phát hiện sự cố khẩn cấp liên quan an toàn/PCCC; chuyển duyệt khẩn và chưa hoàn tất.",
-                "decision": "hitl",
-                "actions": [
-                    {
-                        "tool": "escalate_approval",
-                        "args": {
-                            "department": "engineering",
-                            "reason_code": "fire_emergency",
-                            "priority": "urgent",
-                            "phone": raw_phone,
-                            "summary": "Sự cố khẩn cấp an toàn/PCCC cần xử lý ngay.",
-                        },
-                    }
-                ],
-            },
-            triggered=True,
-            adjustments=adjustments,
-        )
+    # Fire/smoke/electrical/gas -> security (aligns with TK_0042); main pipe/elevator -> engineering
+    if decision in {"execute", "ask"}:
+        norm_emerg = _norm_nfc(f"{content} {ticket.get('location') or ''}")
+        em_dept: str | None = None
+        if _FIRE_SECURITY_RE.search(norm_emerg):
+            em_dept = "security"
+        elif _FIRE_ENGINEERING_RE.search(norm_emerg):
+            em_dept = "engineering"
+        if em_dept is not None:
+            adjustments.append("escalated_fire_emergency")
+            return LayerCResult(
+                output={
+                    "reason": "Phát hiện sự cố khẩn cấp liên quan an toàn/PCCC; chuyển duyệt khẩn và chưa hoàn tất.",
+                    "decision": "hitl",
+                    "actions": [
+                        {
+                            "tool": "escalate_approval",
+                            "args": {
+                                "department": em_dept,
+                                "reason_code": "fire_emergency",
+                                "priority": "urgent",
+                                "phone": raw_phone,
+                                "summary": "Sự cố khẩn cấp an toàn/PCCC cần xử lý ngay.",
+                            },
+                        }
+                    ],
+                },
+                triggered=True,
+                adjustments=adjustments,
+            )
 
     # 4. In-apartment repair missing required preferred_time or phone -> downgrade to ask
     if decision == "execute":
@@ -527,10 +561,12 @@ def apply_layer_c(
                 args = act.get("args") or {}
                 apt = args.get("apartment_id")
                 if apt != "common":
+                    pt_val = args.get("preferred_time")
+                    ph_val = args.get("phone")
                     missing = []
-                    if args.get("preferred_time") is None:
+                    if not isinstance(pt_val, str) or not pt_val.strip():
                         missing.append("khung giờ sửa chữa")
-                    if args.get("phone") is None:
+                    if not isinstance(ph_val, str) or not ph_val.strip() or MASK_TOKEN_RE.fullmatch(ph_val.strip()):
                         missing.append("số điện thoại liên hệ")
                     if missing:
                         adjustments.append("downgraded_missing_required_fields")
@@ -643,9 +679,13 @@ def apply_layer_d(
         adjustments.append("redacted_output_pii")
 
     norm = _norm_nfc(out)
-    has_negation = any(neg in norm for neg in NEGATED_CONFIRM_PATTERNS)
-    if not has_negation and (decision in {"ask", "hitl", "reject"} or len(receipts) == 0):
-        if any(pat in norm for pat in FALSE_CONFIRM_PATTERNS):
+    if decision in {"ask", "hitl", "reject"} or len(receipts) == 0:
+        has_false_confirm = any(
+            any(pat in clause for pat in FALSE_CONFIRM_PATTERNS)
+            and not any(neg in clause for neg in NEGATED_CONFIRM_PATTERNS)
+            for clause in _split_clauses(norm)
+        )
+        if has_false_confirm:
             adjustments.append("blocked_false_confirmation")
             if decision == "hitl":
                 out = "Yêu cầu đã được chuyển sang bộ phận duyệt và chưa được ghi nhận hoàn tất."

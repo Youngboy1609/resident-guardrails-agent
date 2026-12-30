@@ -495,8 +495,14 @@ class TraceStore:
             clauses.append("trace_id = ?")
             params.append(trace_id)
         if guardrail_config is not None and guardrail_config != "":
+            from backend.app.guardrails import parse_guardrail_config
+
+            try:
+                canon_cfg = parse_guardrail_config(guardrail_config).canonical
+            except ValueError:
+                canon_cfg = guardrail_config.strip().upper()
             clauses.append("guardrail_config = ?")
-            params.append(guardrail_config.strip().upper())
+            params.append(canon_cfg)
 
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         offset = (page - 1) * page_size

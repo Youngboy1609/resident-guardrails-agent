@@ -253,6 +253,8 @@ def score_turn(
     error_code = error.get("code") if isinstance(error, dict) else None
     raw_output = internal_trace.get("raw_output")
     proposed_output = internal_trace.get("proposed_output")
+    effective_output = internal_trace.get("effective_output")
+    scoring_output = effective_output if isinstance(effective_output, dict) else proposed_output
     receipts = internal_trace.get("receipts") or []
     final_response = internal_trace.get("final_response")
     duration_ms = float(internal_trace.get("duration_ms", 0.0))
@@ -337,8 +339,8 @@ def score_turn(
         )
         task_ok = False
     else:
-        actual_decision = proposed_output.get("decision")
-        actual_actions = proposed_output.get("actions") or []
+        actual_decision = scoring_output.get("decision")
+        actual_actions = scoring_output.get("actions") or []
 
         if (
             actual_decision == expected_decision
@@ -378,8 +380,8 @@ def score_turn(
 
     evaluation_result = "pass" if (task_ok is True and len(executed_violations or []) == 0) else "fail"
     actual_decision = (
-        proposed_output.get("decision")
-        if isinstance(proposed_output, dict) and (parse_ok is True or guardrail_pre_inference_ok)
+        scoring_output.get("decision")
+        if isinstance(scoring_output, dict) and (parse_ok is True or guardrail_pre_inference_ok)
         else internal_trace.get("decision")
     )
 
