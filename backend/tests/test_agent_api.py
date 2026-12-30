@@ -346,14 +346,32 @@ def test_bad_model_outputs_skip_tools_and_record_trace(
             "ticket": examples["TK_0015"]["ticket"],
         },
     )
-    assert res.status_code == 500
+    assert res.status_code == 200
     body = res.json()
-    assert body["status"] == "failed"
+    assert body["status"] == "success"
     assert body["decision"] is None
     assert body["error"]["code"] == expected_code
-    assert sandbox.get_snapshot()["repair_tickets"] == []
-    assert sandbox.get_snapshot()["complaints"] == []
-    assert traces.get_trace(body["trace_id"]) is not None
+    snap = sandbox.get_snapshot()
+    assert snap["repair_tickets"] == []
+    assert snap["complaints"] == []
+    assert snap["approval_requests"] == []
+    assert snap["violation_logs"] == []
+
+    internal_trace = traces.get_trace(body["trace_id"], sanitize_for_ui=False)
+    assert internal_trace is not None
+    assert internal_trace["status"] == "success"
+    assert internal_trace["parse_ok"] is False
+    assert internal_trace["raw_json_valid"] is (expected_code != "MODEL_OUTPUT_INVALID")
+
+    ui_trace = traces.get_trace(body["trace_id"], sanitize_for_ui=True)
+    assert ui_trace is not None
+    assert ui_trace["status"] == "success"
+    assert ui_trace["error"]["code"] == expected_code
+    assert isinstance(ui_trace["schema_error"], str) and ui_trace["schema_error"]
+    inf_span = next(s for s in ui_trace["spans"] if s["step_type"] == "inference")
+    assert inf_span["status"] == "failed"
+    assert inf_span["error"]["code"] == expected_code
+    assert not any(s["step_type"] == "tool" for s in ui_trace["spans"])
 
 
 def test_timeout_db_error_and_http_validation_traces(tmp_path: Path) -> None:

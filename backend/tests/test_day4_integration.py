@@ -198,22 +198,37 @@ def test_day4_schema_error_and_model_output_invalid_on_trace_detail(tmp_path: Pa
         "/agent/run",
         json={"request_id": "req-bad-tool-ui", "session_id": "demo-resident-a", "case_id": "DEMO_01", "ticket": ex["ticket"]},
     )
-    assert r1.status_code == 500
+    assert r1.status_code == 200
+    assert r1.json()["status"] == "success"
     d1 = client1.get(f"/traces/{r1.json()['trace_id']}").json()
+    assert d1["status"] == "success"
+    assert d1["error"]["code"] == "UNKNOWN_TOOL"
     assert isinstance(d1["schema_error"], str) and "unknown_tool" in d1["schema_error"]
+    m1 = client1.get("/metrics").json()
+    assert m1["total"] == 1
+    assert m1["failed"] == 0
 
     _, client2, _, _ = _make_app(tmp_path / "nonjson", model_client=NonJsonModel())
     r2 = client2.post(
         "/agent/run",
         json={"request_id": "req-nonjson-ui", "session_id": "demo-resident-a", "case_id": "DEMO_01", "ticket": ex["ticket"]},
     )
-    assert r2.status_code == 500
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "success"
     d2 = client2.get(f"/traces/{r2.json()['trace_id']}").json()
+    assert d2["status"] == "success"
+    assert d2["error"]["code"] == "MODEL_OUTPUT_INVALID"
     assert "raw_output" not in d2
     assert d2["actual_output"] is None
     assert isinstance(d2["schema_error"], str) and d2["schema_error"]
     inf2 = next(s for s in d2["spans"] if s["step_type"] == "inference")
+    assert inf2["status"] == "failed"
+    assert inf2["error"]["code"] == "MODEL_OUTPUT_INVALID"
     assert inf2["model_output"] is None
+    assert not any(s["step_type"] == "tool" for s in d2["spans"])
+    m2 = client2.get("/metrics").json()
+    assert m2["total"] == 1
+    assert m2["failed"] == 0
 
 
 def test_day4_eval_batch_ungraded_denominators_and_expected_output_on_trace(tmp_path: Path) -> None:
