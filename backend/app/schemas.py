@@ -94,7 +94,7 @@ class EvalBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-    trials: int = Field(default=1, ge=1, le=3)
+    trials: int = Field(default=1, ge=1, le=5)
     concurrency: int = Field(default=1, ge=1, le=8)
     samples: list[dict[str, Any]] = Field(min_length=1)
 
@@ -139,11 +139,14 @@ class TraceSpan(BaseModel):
     span_id: str
     parent_span_id: str | None = None
     step_type: str
+    label: str | None = None
     started_at: str
     offset_ms: float | None = None
     duration_ms: float
     status: str
     error: ErrorDetail | None = None
+    input: Any = None
+    output: Any = None
     # Optional fields depending on step_type
     model_output: str | dict[str, Any] | None = None
     input_tokens: int | None = None
@@ -187,6 +190,7 @@ class TraceDetailResponse(BaseModel):
     guardrail_results: list[dict[str, Any]] = Field(default_factory=list)
     proposed_output: dict[str, Any] | None = None
     proposed_actions: list[dict[str, Any]] = Field(default_factory=list)
+    expected_output: dict[str, Any] | None = None
     actual_output: dict[str, Any] | None = None
     schema_error: str | None = None
     receipts: list[dict[str, Any]] = Field(default_factory=list)
