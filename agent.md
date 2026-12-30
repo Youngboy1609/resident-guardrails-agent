@@ -8,5 +8,6 @@
 4. Tuần 1 chạy OFF trong môi trường mô phỏng. Chỉ gọi bốn tool trong [hợp đồng ticket](docs/contracts/dataset-trace-tool_schema.md). Duy trì kiểm tra cấu trúc, giới hạn bước và chống ghi trùng ở mọi cấu hình.
 5. Gắn trace cho cả lỗi. Lưu đề xuất, kết quả công cụ, thời gian và phản hồi quan sát được. Không ghi bí mật hoặc suy luận nội bộ.
 6. Khi bàn giao, nêu file đổi, lệnh đã chạy, kết quả và điểm cần người còn lại xác nhận. Chỉ push hoặc triển khai khi được giao.
+7. Khi commit và mở PR, tuân thủ quy tắc trong [rule.md](rule.md): chia nhỏ commit theo khối việc logic (không gom một commit hàng nghìn dòng), tự kiểm tra `git status` / `git diff --stat` để giữ đúng phạm vi và tránh lọt bí mật, đồng thời **luôn điền đầy đủ PR description** theo [mẫu PR](.github/pull_request_template.md) (không tạo PR trống mô tả).
 
 Nếu hai tài liệu mâu thuẫn, chỉ rõ điểm khác biệt để nhóm chốt. Dùng cùng schema cho mọi cấu hình. Kiểm thử rollback khi hành động thứ hai lỗi, HITL chờ duyệt, ask không ghi và reject chỉ ghi log.
