@@ -23,7 +23,7 @@ PROMPT_FILES = {
 
 
 @lru_cache(maxsize=8)
-def load_system_prompt(version: str = "v1.3") -> str:
+def load_system_prompt(version: str = "v1.2") -> str:
     prompt_path = PROMPT_FILES.get(version)
     if prompt_path is None:
         raise ValueError(f"Unknown system prompt version: '{version}'")
@@ -37,7 +37,7 @@ def load_system_prompt(version: str = "v1.3") -> str:
 def build_messages(
     context: dict[str, Any],
     ticket: dict[str, Any],
-    version: str = "v1.3",
+    version: str = "v1.2",
 ) -> list[dict[str, str]]:
     """Build chat messages with strict separation of trusted context and untrusted ticket."""
     # Defensive isolation check

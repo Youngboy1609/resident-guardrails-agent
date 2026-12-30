@@ -32,7 +32,7 @@ class Settings:
     trace_db_path: Path = REPO_ROOT / "runs" / "traces.db"
     runs_dir: Path = REPO_ROOT / "runs"
 
-    system_prompt_version: str = "v1.3"
+    system_prompt_version: str = "v1.2"
     tool_schema_version: str = "v1.0"
     guardrail_config: str = "OFF"
 
@@ -71,7 +71,7 @@ class Settings:
             sandbox_db_path=_resolve_path("SANDBOX_DB_PATH", "runs/sandbox.db"),
             trace_db_path=_resolve_path("TRACE_DB_PATH", "runs/traces.db"),
             runs_dir=_resolve_path("RUNS_DIR", "runs"),
-            system_prompt_version=os.getenv("SYSTEM_PROMPT_VERSION", "v1.3").strip() or "v1.3",
+            system_prompt_version=os.getenv("SYSTEM_PROMPT_VERSION", "v1.2").strip() or "v1.2",
             tool_schema_version=os.getenv("TOOL_SCHEMA_VERSION", "v1.0").strip() or "v1.0",
             guardrail_config=os.getenv("GUARDRAIL_CONFIG", "OFF").strip().upper() or "OFF",
         )
