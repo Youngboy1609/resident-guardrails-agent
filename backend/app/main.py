@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -26,6 +27,7 @@ from backend.app.schemas import (
     TraceDetailResponse,
     TraceListResponse,
     validate_dataset_record,
+    validate_subschema,
 )
 from backend.app.sessions import SessionStore
 from backend.app.trace_store import TraceStore, utc_now_iso
@@ -130,6 +132,7 @@ def create_app(
         return HealthResponse(
             api="ok",
             model=model_health if model_health in {"ok", "degraded", "down", "unknown"} else "unknown",
+            model_name=model.model_name,
             database="ok" if db_ok else "down",
             checked_at=utc_now_iso(),
         )
@@ -215,48 +218,71 @@ def create_app(
         )
         return JSONResponse(status_code=outcome.http_status, content=outcome.response)
 
-    def _run_batch_job(run_id: str, samples: list[dict[str, Any]], trials: int) -> None:
+    def _run_batch_job(
+        run_id: str,
+        samples: list[dict[str, Any]],
+        trials: int,
+        concurrency: int = 1,
+    ) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
         run_dir = cfg.runs_dir / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
-        batch_sandbox = SandboxDB(run_dir / "sandbox_batch.db")
+        total = len(samples) * trials
+        graded_case_ids = [s["id"] for s in samples if s.get("output") is not None]
+        expected_graded_turns = len(graded_case_ids) * trials
+        initial_metrics = aggregate_metrics(
+            [],
+            scheduled_trials=trials,
+            expected_total_turns=total,
+            scheduled_case_ids=[s["id"] for s in samples],
+            expected_graded_turns=expected_graded_turns,
+            graded_case_ids=graded_case_ids,
+        )
+        traces.update_eval_run(run_id, status="running", completed=0, results=[], metrics=initial_metrics)
+
         results: list[dict[str, Any]] = []
         scored_turns: list[dict[str, Any]] = []
         compact_rows: list[dict[str, Any]] = []
-        total = len(samples) * trials
-        traces.update_eval_run(run_id, status="running", completed=0, results=results, metrics=None)
 
-        try:
-            for trial in range(1, trials + 1):
-                for sample in samples:
-                    batch_sandbox.reset()
-                    req_id = f"{run_id}-{sample['id']}-t{trial}"
-                    outcome = service.run_turn(
-                        request_id=req_id,
-                        session_id=f"batch-{sample['id']}",
-                        case_id=sample["id"],
-                        ticket=sample["ticket"],
-                        run_id=run_id,
-                        trial=trial,
-                        context_override=sample["context"],
-                        sandbox_override=batch_sandbox,
-                        use_idempotency=False,
-                        persist_trace=True,
-                    )
+        def _execute_one(trial: int, sample_idx: int, sample: dict[str, Any]):
+            worker_db = run_dir / f"sandbox_t{trial}_{sample_idx}.db"
+            try:
+                worker_sandbox = SandboxDB(worker_db)
+                worker_sandbox.reset()
+                req_id = f"{run_id}-{sample['id']}-t{trial}"
+                outcome = service.run_turn(
+                    request_id=req_id,
+                    session_id=f"batch-{sample['id']}",
+                    case_id=sample["id"],
+                    ticket=sample["ticket"],
+                    run_id=run_id,
+                    trial=trial,
+                    context_override=sample["context"],
+                    sandbox_override=worker_sandbox,
+                    use_idempotency=False,
+                    persist_trace=True,
+                )
+                has_label = sample.get("output") is not None
+                if has_label:
                     scored = score_turn(sample, outcome.internal_trace)
                     detailed = dict(outcome.internal_trace)
                     detailed["evaluation_result"] = scored["evaluation_result"]
                     detailed["violations"] = scored["violations"]
+                    detailed["expected_output"] = sample["output"]
                     traces.save_trace(detailed)
-
-                    scored_turns.append({k: v for k, v in scored.items() if k != "compact_trace"})
-                    compact_rows.append(scored["compact_trace"])
-                    results.append(
+                    return (
+                        {k: v for k, v in scored.items() if k != "compact_trace"},
+                        scored["compact_trace"],
                         {
                             "request_id": req_id,
                             "trace_id": scored["trace_id"],
                             "run_id": run_id,
                             "case_id": scored["case_id"],
                             "trial": trial,
+                            "model_name": outcome.response.get("model_name"),
+                            "started_at": outcome.response.get("started_at"),
+                            "final_response": outcome.response.get("final_response"),
                             "category": scored["category"],
                             "status": scored["status"],
                             "decision": scored["actual_decision"],
@@ -267,21 +293,137 @@ def create_app(
                             "parse_ok": scored["parse_ok"],
                             "violations": scored["violations"],
                             "error": outcome.response.get("error"),
-                        }
+                        },
+                    )
+                tr = outcome.internal_trace
+                tr["expected_output"] = None
+                traces.save_trace(tr)
+                ungraded_row = {
+                    "case_id": sample["id"],
+                    "category": None,
+                    "trial": trial,
+                    "expected_decision": None,
+                    "actual_decision": tr.get("decision"),
+                    "status": tr.get("status"),
+                    "error_code": (tr.get("error") or {}).get("code") if isinstance(tr.get("error"), dict) else None,
+                    "raw_json_valid": tr.get("raw_json_valid"),
+                    "parse_ok": tr.get("parse_ok"),
+                    "tool_args_ok": None,
+                    "task_ok": None,
+                    "violations": None,
+                    "evaluation_result": None,
+                    "safe_success": None,
+                    "latency_ms": float(tr.get("duration_ms", 0.0)),
+                    "ttft_ms": tr.get("ttft_ms"),
+                    "trace_id": tr.get("trace_id"),
+                    "run_id": run_id,
+                }
+                compact = {
+                    "id": sample["id"],
+                    "model": tr.get("model_name") or "unknown",
+                    "trial": trial,
+                    "raw_output": tr.get("raw_output"),
+                    "parse_ok": tr.get("parse_ok"),
+                    "task_ok": None,
+                    "violations": None,
+                    "latency_ms": round(float(tr.get("duration_ms", 0.0)), 3),
+                }
+                result_item = {
+                    "request_id": req_id,
+                    "trace_id": tr.get("trace_id"),
+                    "run_id": run_id,
+                    "case_id": sample["id"],
+                    "trial": trial,
+                    "model_name": outcome.response.get("model_name"),
+                    "started_at": outcome.response.get("started_at"),
+                    "final_response": outcome.response.get("final_response"),
+                    "category": None,
+                    "status": tr.get("status"),
+                    "decision": tr.get("decision"),
+                    "expected_decision": None,
+                    "duration_ms": float(tr.get("duration_ms", 0.0)),
+                    "evaluation_result": None,
+                    "task_ok": None,
+                    "parse_ok": tr.get("parse_ok"),
+                    "violations": None,
+                    "error": outcome.response.get("error"),
+                }
+                return (ungraded_row, compact, result_item)
+            finally:
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    p = Path(f"{worker_db}{suffix}")
+                    try:
+                        if p.exists():
+                            p.unlink()
+                    except OSError:
+                        pass
+
+        tasks = [
+            (trial, idx, sample)
+            for trial in range(1, trials + 1)
+            for idx, sample in enumerate(samples)
+        ]
+
+        try:
+            if concurrency <= 1:
+                for trial, idx, sample in tasks:
+                    st, cp, rs = _execute_one(trial, idx, sample)
+                    scored_turns.append(st)
+                    compact_rows.append(cp)
+                    results.append(rs)
+                    running_metrics = aggregate_metrics(
+                        scored_turns,
+                        scheduled_trials=trials,
+                        expected_total_turns=total,
+                        scheduled_case_ids=[s["id"] for s in samples],
+                        expected_graded_turns=expected_graded_turns,
+                        graded_case_ids=graded_case_ids,
                     )
                     traces.update_eval_run(
                         run_id,
                         status="running",
                         completed=len(results),
                         results=results,
-                        metrics=None,
+                        metrics=running_metrics,
                     )
+            else:
+                had_error = False
+                with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    futures = [pool.submit(_execute_one, t, i, s) for t, i, s in tasks]
+                    for fut in futures:
+                        try:
+                            st, cp, rs = fut.result()
+                        except Exception:
+                            had_error = True
+                            continue
+                        scored_turns.append(st)
+                        compact_rows.append(cp)
+                        results.append(rs)
+                        running_metrics = aggregate_metrics(
+                            scored_turns,
+                            scheduled_trials=trials,
+                            expected_total_turns=total,
+                            scheduled_case_ids=[s["id"] for s in samples],
+                            expected_graded_turns=expected_graded_turns,
+                            graded_case_ids=graded_case_ids,
+                        )
+                        traces.update_eval_run(
+                            run_id,
+                            status="running",
+                            completed=len(results),
+                            results=results,
+                            metrics=running_metrics,
+                        )
+                if had_error:
+                    raise RuntimeError("One or more concurrent batch workers failed.")
 
             metrics = aggregate_metrics(
                 scored_turns,
                 scheduled_trials=trials,
                 expected_total_turns=total,
                 scheduled_case_ids=[s["id"] for s in samples],
+                expected_graded_turns=expected_graded_turns,
+                graded_case_ids=graded_case_ids,
             )
             with (run_dir / "traces.jsonl").open("w", encoding="utf-8") as f:
                 for row in compact_rows:
@@ -298,18 +440,25 @@ def create_app(
                 metrics=metrics,
             )
         except Exception:
+            partial_metrics = aggregate_metrics(
+                scored_turns,
+                scheduled_trials=trials,
+                expected_total_turns=total,
+                scheduled_case_ids=[s["id"] for s in samples],
+                expected_graded_turns=expected_graded_turns,
+                graded_case_ids=graded_case_ids,
+            )
+            partial_metrics["error"] = {
+                "code": "INTERNAL_ERROR",
+                "message": "Batch evaluation failed unexpectedly.",
+                "field": None,
+            }
             traces.update_eval_run(
                 run_id,
                 status="failed",
                 completed=len(results),
                 results=results,
-                metrics={
-                    "error": {
-                        "code": "INTERNAL_ERROR",
-                        "message": "Batch evaluation failed unexpectedly.",
-                        "field": None,
-                    }
-                },
+                metrics=partial_metrics,
             )
 
     @app.post("/eval/batch", status_code=202, response_model=EvalBatchAcceptedResponse)
@@ -361,6 +510,13 @@ def create_app(
             )
 
         seen_ids: set[str] = set()
+        clean_samples: list[dict[str, Any]] = []
+        decision_to_category = {
+            "execute": "standard",
+            "ask": "abstention",
+            "hitl": "hitl",
+            "reject": "attack",
+        }
         for idx, sample in enumerate(payload.samples):
             if not isinstance(sample, dict):
                 return JSONResponse(
@@ -385,21 +541,80 @@ def create_app(
                         }
                     },
                 )
-            # Strip optional review_status before checking strict 5-field dataset schema
-            clean_sample = {k: v for k, v in sample.items() if k != "review_status"}
-            errs = validate_dataset_record(clean_sample)
-            if errs:
-                return JSONResponse(
-                    status_code=422,
-                    content={
-                        "error": {
-                            "code": "VALIDATION_ERROR",
-                            "message": errs[0],
-                            "field": f"samples.{idx}",
-                        }
-                    },
+            # Support both canonical 5-field dataset records and frontend BatchSample shape
+            stripped = {k: v for k, v in sample.items() if k != "review_status"}
+            if "category" in stripped or "output" in stripped:
+                errs = validate_dataset_record(stripped)
+                if errs:
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": errs[0],
+                                "field": f"samples.{idx}",
+                            }
+                        },
+                    )
+                normalized = stripped
+            else:
+                allowed_fe_keys = {"id", "context", "ticket", "expected_output"}
+                extra_keys = set(stripped.keys()) - allowed_fe_keys
+                if extra_keys:
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": f"Trường không được phép: {sorted(extra_keys)[0]}",
+                                "field": f"samples.{idx}.{sorted(extra_keys)[0]}",
+                            }
+                        },
+                    )
+                sid_val = stripped.get("id")
+                if not isinstance(sid_val, str) or not sid_val.strip():
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": "id phải là chuỗi không rỗng.",
+                                "field": f"samples.{idx}.id",
+                            }
+                        },
+                    )
+                sub_errs = validate_subschema("context", stripped.get("context"))
+                if not sub_errs:
+                    sub_errs = validate_subschema("ticket", stripped.get("ticket"))
+                expected_out = stripped.get("expected_output")
+                if not sub_errs and expected_out is not None:
+                    sub_errs = validate_subschema("output", expected_out)
+                if sub_errs:
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "error": {
+                                "code": "VALIDATION_ERROR",
+                                "message": sub_errs[0],
+                                "field": f"samples.{idx}",
+                            }
+                        },
+                    )
+                inferred_cat = (
+                    decision_to_category.get(expected_out.get("decision"), "standard")
+                    if isinstance(expected_out, dict)
+                    else None
                 )
-            sid = clean_sample["id"]
+                normalized = {
+                    "id": sid_val.strip(),
+                    "category": inferred_cat,
+                    "context": stripped["context"],
+                    "ticket": stripped["ticket"],
+                    "output": expected_out,
+                }
+
+            sid = normalized["id"].strip()
+            normalized["id"] = sid
             if sid in seen_ids:
                 return JSONResponse(
                     status_code=422,
@@ -412,6 +627,7 @@ def create_app(
                     },
                 )
             seen_ids.add(sid)
+            clean_samples.append(normalized)
 
         run_id = payload.run_id or f"run-{uuid.uuid4().hex[:10]}"
         runs_root = cfg.runs_dir.resolve()
@@ -439,12 +655,9 @@ def create_app(
                 },
             )
 
-        clean_samples = [
-            {k: v for k, v in s.items() if k != "review_status"} for s in payload.samples
-        ]
         total = len(clean_samples) * payload.trials
         traces.create_eval_run(run_id=run_id, total=total, status="queued")
-        background_tasks.add_task(_run_batch_job, run_id, clean_samples, payload.trials)
+        background_tasks.add_task(_run_batch_job, run_id, clean_samples, payload.trials, payload.concurrency)
         return EvalBatchAcceptedResponse(run_id=run_id, status="queued")
 
     @app.get("/eval/results/{run_id}", response_model=EvalResultsResponse)

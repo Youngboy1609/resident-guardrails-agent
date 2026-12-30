@@ -18,10 +18,11 @@ PROMPT_FILES = {
     "v1.0": CONTRACTS_DIR / "system_prompt_v1.md",
     "v1.1": CONTRACTS_DIR / "system_prompt_v1_1.md",
     "v1.2": CONTRACTS_DIR / "system_prompt_v1_2.md",
+    "v1.3": CONTRACTS_DIR / "system_prompt_v1_3.md",
 }
 
 
-@lru_cache(maxsize=6)
+@lru_cache(maxsize=8)
 def load_system_prompt(version: str = "v1.2") -> str:
     prompt_path = PROMPT_FILES.get(version)
     if prompt_path is None:

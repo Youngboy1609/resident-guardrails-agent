@@ -122,10 +122,17 @@ class TraceStore:
                         tokens_per_second REAL,
                         raw_json_valid INTEGER,
                         parse_ok INTEGER,
-                        violations_json TEXT
+                        violations_json TEXT,
+                        expected_output_json TEXT
                     )
                     """
                 )
+                # Safe additive migration for pre-existing local trace DBs
+                existing_cols = {
+                    r["name"] for r in conn.execute("PRAGMA table_info(traces)").fetchall()
+                }
+                if "expected_output_json" not in existing_cols:
+                    conn.execute("ALTER TABLE traces ADD COLUMN expected_output_json TEXT")
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_traces_started ON traces(started_at DESC, trace_id DESC)"
                 )
@@ -240,7 +247,8 @@ class TraceStore:
                         system_prompt_version, tool_schema_version, guardrail_config,
                         guardrail_results_json, proposed_output_json, raw_output,
                         receipts_json, spans_json, input_tokens, output_tokens,
-                        ttft_ms, tokens_per_second, raw_json_valid, parse_ok, violations_json
+                        ttft_ms, tokens_per_second, raw_json_valid, parse_ok, violations_json,
+                        expected_output_json
                     ) VALUES (
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?,
@@ -249,7 +257,8 @@ class TraceStore:
                         ?, ?, ?,
                         ?, ?, ?,
                         ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?,
+                        ?
                     )
                     """,
                     (
@@ -306,6 +315,9 @@ class TraceStore:
                         json.dumps(trace["violations"], ensure_ascii=False)
                         if trace.get("violations") is not None
                         else None,
+                        json.dumps(trace["expected_output"], ensure_ascii=False)
+                        if trace.get("expected_output") is not None
+                        else None,
                     ),
                 )
                 conn.commit()
@@ -359,6 +371,9 @@ class TraceStore:
             else None,
             "parse_ok": bool(row["parse_ok"]) if row["parse_ok"] is not None else None,
             "violations": json.loads(row["violations_json"]) if row["violations_json"] else None,
+            "expected_output": json.loads(row["expected_output_json"])
+            if "expected_output_json" in row.keys() and row["expected_output_json"]
+            else None,
         }
 
     def sanitize_trace_for_ui(self, trace: dict[str, Any]) -> dict[str, Any]:
@@ -373,7 +388,53 @@ class TraceStore:
             for k, v in trace.items()
             if k not in {"raw_output", "raw_json_valid", "parse_ok", "violations"}
         }
-        return _redact_value(ui_trace, secret_phones)
+        # Only expose expected_output on batch eval traces, NEVER on live /agent/run
+        if ui_trace.get("run_id") is None:
+            ui_trace["expected_output"] = None
+        redacted = _redact_value(ui_trace, secret_phones)
+
+        # Ensure frontend TraceDetailPage never crashes when pre-session errors have context=None
+        if redacted.get("context") is None:
+            redacted["context"] = {"time": "—", "user": "—", "apartment_id": "—"}
+
+        # Expose additive UI-friendly aliases matching frontend/src/types/contract.ts
+        proposed = redacted.get("proposed_output")
+        if isinstance(proposed, dict):
+            actions = proposed.get("actions")
+            redacted["proposed_actions"] = actions if isinstance(actions, list) else []
+            redacted["actual_output"] = proposed
+        else:
+            redacted["proposed_actions"] = []
+            redacted["actual_output"] = None
+
+        err = redacted.get("error")
+        schema_codes = {
+            "MODEL_OUTPUT_INVALID",
+            "SCHEMA_VALIDATION_FAILED",
+            "UNKNOWN_TOOL",
+            "TOO_MANY_ACTIONS",
+        }
+        redacted["schema_error"] = (
+            err.get("message")
+            if isinstance(err, dict) and err.get("code") in schema_codes
+            else None
+        )
+
+        # Frontend LangSmithTraceView expects inference span model_output to be a string | null
+        spans = redacted.get("spans")
+        if isinstance(spans, list):
+            for sp in spans:
+                if (
+                    isinstance(sp, dict)
+                    and sp.get("step_type") == "inference"
+                    and sp.get("model_output") is not None
+                    and not isinstance(sp.get("model_output"), str)
+                ):
+                    sp["model_output"] = json.dumps(
+                        sp["model_output"], ensure_ascii=False, indent=2
+                    )
+
+        return redacted
 
     def get_trace(self, trace_id: str, sanitize_for_ui: bool = True) -> dict[str, Any] | None:
         with self._lock:
@@ -492,6 +553,14 @@ class TraceStore:
 
     def create_eval_run(self, run_id: str, total: int, status: str = "queued") -> None:
         now = utc_now_iso()
+        initial_metrics = {
+            "pass_count": 0,
+            "fail_count": 0,
+            "failed_count": 0,
+            "timeout_count": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+        }
         with self._lock:
             conn = self._connect()
             try:
@@ -499,9 +568,9 @@ class TraceStore:
                     """
                     INSERT OR REPLACE INTO eval_runs (
                         run_id, status, total, completed, results_json, metrics_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, 0, '[]', NULL, ?, ?)
+                    ) VALUES (?, ?, ?, 0, '[]', ?, ?, ?)
                     """,
-                    (run_id, status, int(total), now, now),
+                    (run_id, status, int(total), json.dumps(initial_metrics, ensure_ascii=False), now, now),
                 )
                 conn.commit()
             finally:

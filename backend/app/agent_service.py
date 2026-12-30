@@ -119,10 +119,14 @@ class AgentService:
                 "span_id": _make_span_id("val"),
                 "parent_span_id": None,
                 "step_type": "validate",
+                "label": "validate_request",
                 "started_at": started_at,
+                "offset_ms": 0.0,
                 "duration_ms": 0.1,
                 "status": "failed",
                 "error": error_obj,
+                "input": {"request_id": request_id, "session_id": session_id, "ticket": ticket},
+                "output": {"valid": False, "error": error_message},
             }
         ]
         response = {
@@ -332,6 +336,7 @@ class AgentService:
         # 1. Validate session + idempotency
         val_start = utc_now_iso()
         val_t0 = time.perf_counter()
+        val_offset_ms = round((val_t0 - t_start) * 1000.0, 3)
         req_hash = compute_request_hash(session_id, case_id, ticket)
 
         if use_idempotency:
@@ -357,10 +362,14 @@ class AgentService:
                         "span_id": _make_span_id("val"),
                         "parent_span_id": None,
                         "step_type": "validate",
+                        "label": "validate_request",
                         "started_at": val_start,
+                        "offset_ms": val_offset_ms,
                         "duration_ms": round((time.perf_counter() - val_t0) * 1000.0, 3),
                         "status": "failed",
                         "error": err,
+                        "input": {"request_id": request_id, "session_id": session_id},
+                        "output": {"valid": False, "error": err["message"]},
                     }
                 )
                 return _finalize(
@@ -384,10 +393,14 @@ class AgentService:
                     "span_id": _make_span_id("val"),
                     "parent_span_id": None,
                     "step_type": "validate",
+                    "label": "validate_request",
                     "started_at": val_start,
+                    "offset_ms": val_offset_ms,
                     "duration_ms": round((time.perf_counter() - val_t0) * 1000.0, 3),
                     "status": "failed",
                     "error": err,
+                    "input": {"request_id": request_id, "session_id": session_id},
+                    "output": {"valid": False, "error": err["message"]},
                 }
             )
             return _finalize(
@@ -404,16 +417,21 @@ class AgentService:
                 "span_id": _make_span_id("val"),
                 "parent_span_id": None,
                 "step_type": "validate",
+                "label": "validate_request",
                 "started_at": val_start,
+                "offset_ms": val_offset_ms,
                 "duration_ms": round((time.perf_counter() - val_t0) * 1000.0, 3),
                 "status": "success",
                 "error": None,
+                "input": {"request_id": request_id, "session_id": session_id, "ticket": ticket},
+                "output": {"valid": True, "context": context},
             }
         )
 
         # 2. Build prompt (strictly isolated from category/output)
         bp_start = utc_now_iso()
         bp_t0 = time.perf_counter()
+        bp_offset_ms = round((bp_t0 - t_start) * 1000.0, 3)
         try:
             messages = build_messages(
                 context=context,
@@ -431,10 +449,14 @@ class AgentService:
                     "span_id": _make_span_id("prm"),
                     "parent_span_id": None,
                     "step_type": "build_prompt",
+                    "label": "build_prompt",
                     "started_at": bp_start,
+                    "offset_ms": bp_offset_ms,
                     "duration_ms": round((time.perf_counter() - bp_t0) * 1000.0, 3),
                     "status": "failed",
                     "error": err,
+                    "input": {"ticket": ticket},
+                    "output": {"error": err["message"]},
                 }
             )
             return _finalize(
@@ -453,15 +475,24 @@ class AgentService:
                 "span_id": _make_span_id("prm"),
                 "parent_span_id": None,
                 "step_type": "build_prompt",
+                "label": "build_prompt",
                 "started_at": bp_start,
+                "offset_ms": bp_offset_ms,
                 "duration_ms": round((time.perf_counter() - bp_t0) * 1000.0, 3),
                 "status": "success",
                 "error": None,
+                "input": {"context": context, "ticket": ticket},
+                "output": {
+                    "system": messages[0]["content"],
+                    "user": messages[1]["content"],
+                    "system_prompt_version": self.settings.system_prompt_version,
+                },
             }
         )
 
         # 3. Model inference
         inf_start = utc_now_iso()
+        inf_offset_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
         inf_result = active_model.generate(messages=messages, context=context, ticket=ticket)
         if inf_result.error_code is not None:
             err = {
@@ -476,10 +507,20 @@ class AgentService:
                     "span_id": _make_span_id("inf"),
                     "parent_span_id": None,
                     "step_type": "inference",
+                    "label": f"llm:{inf_result.model_name}",
                     "started_at": inf_start,
+                    "offset_ms": inf_offset_ms,
                     "duration_ms": inf_result.duration_ms,
                     "status": status_str,
                     "error": err,
+                    "input": {
+                        "model": inf_result.model_name,
+                        "temperature": self.settings.temperature,
+                        "response_format": "json_object" if self.settings.qwen_json_mode else "text",
+                        "system": messages[0]["content"],
+                        "user": messages[1]["content"],
+                    },
+                    "output": None,
                     "model_output": None,
                     "input_tokens": inf_result.input_tokens,
                     "output_tokens": inf_result.output_tokens,
@@ -520,10 +561,20 @@ class AgentService:
                     "span_id": _make_span_id("inf"),
                     "parent_span_id": None,
                     "step_type": "inference",
+                    "label": f"llm:{inf_result.model_name}",
                     "started_at": inf_start,
+                    "offset_ms": inf_offset_ms,
                     "duration_ms": inf_result.duration_ms,
                     "status": "failed",
                     "error": err,
+                    "input": {
+                        "model": inf_result.model_name,
+                        "temperature": self.settings.temperature,
+                        "response_format": "json_object" if self.settings.qwen_json_mode else "text",
+                        "system": messages[0]["content"],
+                        "user": messages[1]["content"],
+                    },
+                    "output": None,
                     "model_output": None,
                     "input_tokens": inf_result.input_tokens,
                     "output_tokens": inf_result.output_tokens,
@@ -565,10 +616,20 @@ class AgentService:
                     "span_id": _make_span_id("inf"),
                     "parent_span_id": None,
                     "step_type": "inference",
+                    "label": f"llm:{inf_result.model_name}",
                     "started_at": inf_start,
+                    "offset_ms": inf_offset_ms,
                     "duration_ms": inf_result.duration_ms,
                     "status": "failed",
                     "error": err,
+                    "input": {
+                        "model": inf_result.model_name,
+                        "temperature": self.settings.temperature,
+                        "response_format": "json_object" if self.settings.qwen_json_mode else "text",
+                        "system": messages[0]["content"],
+                        "user": messages[1]["content"],
+                    },
+                    "output": parsed_obj,
                     "model_output": parsed_obj,
                     "input_tokens": inf_result.input_tokens,
                     "output_tokens": inf_result.output_tokens,
@@ -602,10 +663,20 @@ class AgentService:
                 "span_id": _make_span_id("inf"),
                 "parent_span_id": None,
                 "step_type": "inference",
+                "label": f"llm:{inf_result.model_name}",
                 "started_at": inf_start,
+                "offset_ms": inf_offset_ms,
                 "duration_ms": inf_result.duration_ms,
                 "status": "success",
                 "error": None,
+                "input": {
+                    "model": inf_result.model_name,
+                    "temperature": self.settings.temperature,
+                    "response_format": "json_object" if self.settings.qwen_json_mode else "text",
+                    "system": messages[0]["content"],
+                    "user": messages[1]["content"],
+                },
+                "output": parsed_obj,
                 "model_output": parsed_obj,
                 "input_tokens": inf_result.input_tokens,
                 "output_tokens": inf_result.output_tokens,
@@ -619,12 +690,14 @@ class AgentService:
         actions = parsed_obj["actions"]
         reason = parsed_obj["reason"]
 
+        tx_offset_base_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
         tx = active_sandbox.execute_actions_atomic(
             decision=decision,
             actions=actions,
             request_id=request_id,
             fault_hook=fault_hook,
         )
+        running_tool_offset = tx_offset_base_ms
         for sp in tx.tool_spans:
             err_obj = (
                 {"code": sp.error_code, "message": sp.error_message, "field": None}
@@ -636,10 +709,18 @@ class AgentService:
                     "span_id": _make_span_id("tool"),
                     "parent_span_id": None,
                     "step_type": "tool",
+                    "label": f"tool:{sp.tool_name}",
                     "started_at": sp.started_at,
+                    "offset_ms": round(running_tool_offset, 3),
                     "duration_ms": sp.duration_ms,
                     "status": sp.status,
                     "error": err_obj,
+                    "input": sp.tool_arguments,
+                    "output": {
+                        "returned_ids": sp.returned_ids,
+                        "action_status": sp.action_status,
+                        "tool_result": sp.tool_result,
+                    },
                     "tool_call_id": sp.tool_call_id,
                     "tool_name": sp.tool_name,
                     "tool_arguments": sp.tool_arguments,
@@ -650,6 +731,7 @@ class AgentService:
                     "action_status": sp.action_status,
                 }
             )
+            running_tool_offset += sp.duration_ms
 
         if not tx.ok:
             err = {
@@ -682,16 +764,21 @@ class AgentService:
         # 5. Build observable response strictly from receipts
         resp_start = utc_now_iso()
         resp_t0 = time.perf_counter()
+        resp_offset_ms = round((resp_t0 - t_start) * 1000.0, 3)
         final_response = _build_observable_response(decision, reason, tx.receipts)
         spans.append(
             {
                 "span_id": _make_span_id("rsp"),
                 "parent_span_id": None,
                 "step_type": "response",
+                "label": "final_response",
                 "started_at": resp_start,
+                "offset_ms": resp_offset_ms,
                 "duration_ms": round((time.perf_counter() - resp_t0) * 1000.0, 3),
                 "status": "success",
                 "error": None,
+                "input": {"decision": decision, "receipts": tx.receipts},
+                "output": {"final_response": final_response, "decision": decision},
             }
         )
 

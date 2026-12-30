@@ -73,6 +73,7 @@ class AgentRunResponse(BaseModel):
 class HealthResponse(BaseModel):
     api: HealthState
     model: HealthState
+    model_name: str | None = None
     database: HealthState
     checked_at: str
 
@@ -93,7 +94,8 @@ class EvalBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-    trials: int = Field(default=1, ge=1, le=3)
+    trials: int = Field(default=1, ge=1, le=5)
+    concurrency: int = Field(default=1, ge=1, le=8)
     samples: list[dict[str, Any]] = Field(min_length=1)
 
 
@@ -137,12 +139,16 @@ class TraceSpan(BaseModel):
     span_id: str
     parent_span_id: str | None = None
     step_type: str
+    label: str | None = None
     started_at: str
+    offset_ms: float | None = None
     duration_ms: float
     status: str
     error: ErrorDetail | None = None
+    input: Any = None
+    output: Any = None
     # Optional fields depending on step_type
-    model_output: dict[str, Any] | None = None
+    model_output: str | dict[str, Any] | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
     ttft_ms: float | None = None
@@ -183,6 +189,10 @@ class TraceDetailResponse(BaseModel):
     guardrail_config: str = "OFF"
     guardrail_results: list[dict[str, Any]] = Field(default_factory=list)
     proposed_output: dict[str, Any] | None = None
+    proposed_actions: list[dict[str, Any]] = Field(default_factory=list)
+    expected_output: dict[str, Any] | None = None
+    actual_output: dict[str, Any] | None = None
+    schema_error: str | None = None
     receipts: list[dict[str, Any]] = Field(default_factory=list)
     spans: list[TraceSpan] = Field(default_factory=list)
 
@@ -206,6 +216,26 @@ def get_output_validator() -> Draft202012Validator:
         **schema["properties"]["output"],
     }
     return Draft202012Validator(output_schema)
+
+
+@lru_cache(maxsize=4)
+def get_subschema_validator(part: str) -> Draft202012Validator:
+    schema = load_dataset_schema()
+    sub = {
+        "$schema": schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+        **schema["properties"][part],
+    }
+    return Draft202012Validator(sub)
+
+
+def validate_subschema(part: str, value: Any) -> list[str]:
+    """Validate one top-level property ('context', 'ticket', 'output') against dataset.schema.json."""
+    validator = get_subschema_validator(part)
+    errors: list[str] = []
+    for err in sorted(validator.iter_errors(value), key=lambda e: list(e.path)):
+        path = ".".join(str(p) for p in err.path) or part
+        errors.append(f"{path}: {err.message}")
+    return errors
 
 
 def validate_dataset_record(record: dict[str, Any]) -> list[str]:
