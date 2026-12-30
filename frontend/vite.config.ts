@@ -1,8 +1,84 @@
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { defineConfig, loadEnv } from "vite";
+import path from "node:path";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+/** Lưu trace/run/request của chế độ mock xuống ổ đĩa tại `frontend/.local-store/session-state.json` (chỉ dev server). */
+function localStorePlugin(cwd: string): Plugin {
+  const dir = path.join(cwd, ".local-store");
+  const filePath = path.join(dir, "session-state.json");
+  const tmpPath = `${filePath}.tmp`;
+
+  return {
+    name: "local-mock-disk-store",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/__local_store", (req, res) => {
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+
+        if (req.method === "GET") {
+          try {
+            if (!fs.existsSync(filePath)) {
+              res.statusCode = 200;
+              res.end(JSON.stringify({ traces: [], runs: {}, requests: {}, idSeq: 1 }));
+              return;
+            }
+            const raw = fs.readFileSync(filePath, "utf-8");
+            res.statusCode = 200;
+            res.end(raw);
+          } catch {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ error: "STORE_READ_FAILED" }));
+          }
+          return;
+        }
+
+        if (req.method === "PUT") {
+          const chunks: Buffer[] = [];
+          req.on("data", (c: Buffer) => chunks.push(c));
+          req.on("end", () => {
+            try {
+              const raw = Buffer.concat(chunks).toString("utf-8");
+              const parsed = JSON.parse(raw);
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                res.statusCode = 400;
+                res.end(JSON.stringify({ error: "STORE_INVALID_PAYLOAD" }));
+                return;
+              }
+              fs.mkdirSync(dir, { recursive: true });
+              fs.writeFileSync(tmpPath, raw, "utf-8");
+              fs.renameSync(tmpPath, filePath);
+              res.statusCode = 200;
+              res.end(JSON.stringify({ ok: true }));
+            } catch {
+              res.statusCode = 500;
+              res.end(JSON.stringify({ error: "STORE_WRITE_FAILED" }));
+            }
+          });
+          return;
+        }
+
+        if (req.method === "DELETE") {
+          try {
+            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+            res.statusCode = 200;
+            res.end(JSON.stringify({ ok: true }));
+          } catch {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ error: "STORE_DELETE_FAILED" }));
+          }
+          return;
+        }
+
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: "METHOD_NOT_ALLOWED" }));
+      });
+    },
+  };
+}
 
 function makeProxyAgent(origin: string, timeoutMs: number) {
   const isHttps = origin.startsWith("https:");
@@ -81,7 +157,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: useLocalAgent ? [react(), tailwindcss(), localStorePlugin(cwd)] : [react(), tailwindcss()],
     define: {
       __HAS_LOCAL_MODEL_HEALTH__: JSON.stringify(hasHealth),
       __HAS_LOCAL_MODEL_API__: JSON.stringify(hasApi),

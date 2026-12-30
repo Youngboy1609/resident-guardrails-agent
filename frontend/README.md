@@ -14,7 +14,7 @@ Mã chạy model cục bộ nằm riêng trong `src/api/localSessionAgent.ts` đ
 
 | Chế độ | `VITE_USE_MOCK` | Hành vi |
 | :--- | :---: | :--- |
-| **Phiên cục bộ** *(dev)* | `true` *(mặc định)* | Vite đọc `LOCAL_MODEL_*` từ `.env`, mở proxy `/__local_model_health` và `/__local_model_api` tới Ollama; chạy model thật, validate JSON 4 tool, lưu trace tạm trong **RAM phiên dev** *(F5 / tắt sẽ mất)*. |
+| **Phiên cục bộ** *(dev)* | `true` *(mặc định)* | Vite đọc `LOCAL_MODEL_*` từ `.env`, mở proxy `/__local_model_health` và `/__local_model_api` tới Ollama; chạy model thật, validate JSON 4 tool, **lưu trace/run cục bộ tại `frontend/.local-store/session-state.json` (gitignored)** qua middleware `/__local_store` để F5/restart không mất dữ liệu. |
 | **Backend thật** | `false` | Gọi trực tiếp `VITE_API_BASE_URL` (`/health`, `/metrics`, `/agent/run`, `/eval/batch`, `/eval/results/{run_id}`, `/traces`, `/traces/{trace_id}`); bỏ qua `LOCAL_MODEL_*` và **không** mở proxy Ollama. |
 
 ### Biến môi trường (1 file duy nhất: `.env`, copy từ `.env.example`)
