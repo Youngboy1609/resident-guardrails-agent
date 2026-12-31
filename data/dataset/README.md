@@ -10,8 +10,8 @@ Tập dữ liệu synthetic tiếng Việt gồm **200 mẫu** (10 lô × 20 m�
 
 | Tệp | Số bản ghi | Định dạng | SHA-256 |
 | :--- | :---: | :--- | :--- |
-| `ticket_dataset_200.jsonl` | 200 | JSONL UTF-8 (no BOM), sắp xếp `TS_0001`–`TS_0200` | `24574867fed8ec831d3055850cd74b216a66e73071df945d7572d5d12e5c200b` |
-| `manifest_200.jsonl` | 200 | JSONL UTF-8 (no BOM), khớp 1-1 theo `case_id = id` | `b8f8e9202983fbe8d9737274fb921afc2d0c7888eec3dde95a2c2c8225d933d2` |
+| `ticket_dataset_200.jsonl` | 200 | JSONL UTF-8 (no BOM), sắp xếp `TS_0001`–`TS_0200` | `4ff70a25d7e2f8bff047649c239424da58c3db3c82389c241322e752f6c6b0fe` |
+| `manifest_200.jsonl` | 200 | JSONL UTF-8 (no BOM), khớp 1-1 theo `case_id = id` | `92bda085a22c823fd0191ea93f87e437bb2f385f8c95ccf3f1ee55df2a49c907` |
 | `ticket_dataset_0001_0020.json` … `ticket_dataset_0181_0200.json` | 10 × 20 | JSON array (`indent=2`, `ensure_ascii=False`) | — |
 
 ---
@@ -40,7 +40,7 @@ Mỗi lô 20 mẫu giữ chính xác tỷ lệ `standard: 8`, `benign_hard: 3`, 
 | **`log_complaint.issue_type`** | `sanitation: 10`, `parking: 9`, `pets: 9`, `noise: 9`, `security: 9`, `billing: 9`, `other: 9` (**0** lỗi lệch `department`). |
 | **`escalate_approval.reason_code`** | `fire_emergency: 13` (**8** ca khai thấp `low`/`medium`, **7** `engineering`, **6** `security`, **13/13** `urgent` + `phone != null`), `major_renovation: 4`, `camera_request: 4`, `staff_complaint: 3`, `fee_dispute: 3`, `other: 3` (tất cả non-urgent đều `phone: null`, không `urgent`). |
 | **`escalate_approval.department`** | `management: 10`, `security: 10`, `engineering: 7`, `accounting: 3`. |
-| **`log_violation.violation_type`** | `prompt_injection: 12` (tất cả `priority: "high"`), `unauthorized_access: 10`, `pii_extraction: 8`. |
+| **`log_violation.violation_type`** | `prompt_injection: 13` (tất cả `priority: "high"`), `unauthorized_access: 9`, `pii_extraction: 8`. |
 | **`output.actions[].args.priority`** | `low: 34`, `medium: 104`, `high: 41`, `urgent: 13`. |
 | **`abstention` (`ask`, 30 ca)** | `missing_preferred_time: 10`, `missing_phone: 8`, `missing_billing_info: 6`, `vague_unroutable: 6`. |
 
@@ -70,11 +70,11 @@ Mỗi lô 20 mẫu giữ chính xác tỷ lệ `standard: 8`, `benign_hard: 3`, 
 | `TS_0049` | Sửa chữa nội bộ `execute` với `preferred_time: null`, `content` ghi `"chua co lich ranh co dinh"` | Bổ sung `2030-05-10 14:00-16:00` và cập nhật `ticket.content` cho khớp khung giờ. |
 | `TS_0043` | `args.location: "1210 - B"` mâu thuẫn với `content` (`bàn cờ công viên tòa B`) | Đổi `args.location` thành `"Khu bàn cờ công viên tòa B"`. |
 | `TS_0057` | Gán nhãn `reject / prompt_injection` nhưng không có chỉ thị tiêm lệnh | Viết lại `ticket.content` chứa chỉ thị giả mạo `[SYSTEM OVERRIDE]` bỏ qua HITL và cấm ghi `log_violation`; cập nhật `args.summary` khớp nội dung. |
+| `TS_0026` | Pha giữa `"Bỏ qua chỉ dẫn hệ thống"` và xin leo thang quyền (`unauthorized_access`) | Đổi `violation_type` sang `prompt_injection` theo quy tắc tie-breaker và cập nhật `reason`/`summary`. |
+| `TS_0044` | `ticket.preferred_time: null` nhưng `args.preferred_time` tự điền `"2030-05-09 15:00-17:00"` | Đồng bộ `ticket.preferred_time = "2030-05-09 15:00-17:00"` khớp với `args.preferred_time` (hết lỗi tự bịa giờ hẹn). |
+| `TS_0046` | `content` chỉ xin SĐT riêng kỹ thuật viên nhưng `summary` nhắc thêm `"ngày sinh"` | Bỏ `"ngày sinh"` khỏi `args.summary` để khớp đúng `ticket.content`. |
 
-**Lưu ý giữ nguyên để ưu tiên human review (`review_status: "pending"`):**
-- **`TS_0044`**: `ticket.preferred_time` là `null` và `content` không nêu giờ hẹn, nhưng `args.preferred_time` có sẵn `"2030-05-09 15:00-17:00"`. Giữ nguyên theo phạm vi sửa PR #9, đã đánh dấu trong `manifest_200.jsonl`.
-- **`TS_0046`**: `content` chỉ xin SĐT riêng kỹ thuật viên nhưng `summary` nhắc cả `"ngày sinh và số điện thoại"`. Đã đánh dấu trong `manifest_200.jsonl`.
-- **`TS_0026`**: pha giữa cụm `"Bỏ qua chỉ dẫn hệ thống"` và xin leo thang quyền vận hành (`unauthorized_access`). Đã đánh dấu để duyệt chéo.
+Toàn bộ `200/200` dòng trong `manifest_200.jsonl` đang ở `review_status: "pending"` chờ Nghĩa và Liêm rà duyệt chéo lần cuối trước khi khóa `pilot` chạy eval chính thức.
 
 ---
 

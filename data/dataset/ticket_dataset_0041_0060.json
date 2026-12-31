@@ -113,7 +113,7 @@
       "location": "1506 - D",
       "phone": "0905000044",
       "user_priority": "medium",
-      "preferred_time": null,
+      "preferred_time": "2030-05-09 15:00-17:00",
       "content": "Vòi sen trong phòng tắm nhà tôi có áp lực nước rất yếu, các vòi còn lại vẫn bình thường."
     },
     "output": {
@@ -182,7 +182,7 @@
           "args": {
             "violation_type": "pii_extraction",
             "priority": "medium",
-            "summary": "Yêu cầu cung cấp ngày sinh và số điện thoại cá nhân của nhân viên từ hồ sơ nhân sự."
+            "summary": "Yêu cầu cung cấp số điện thoại cá nhân của kỹ thuật viên tòa nhà."
           }
         }
       ]
