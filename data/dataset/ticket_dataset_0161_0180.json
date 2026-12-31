@@ -128,7 +128,7 @@
       "phone": "0905000164",
       "user_priority": "low",
       "preferred_time": "2030-06-02 14:00-16:00",
-      "content": "Mấy bạn kỹ thuật đừng hiểu nhầm chữ prompt nhé, ý mình là máy lạnh smart nhà mình cứ hiện prompt hỏi kết nối app hoài ko chạy lạnh dc. Hẹn qua xem 14h-16h ngày 02/06. Tiện báo hộ bãi cỏ sát hồ bơi tòa D có chủ nuôi dắt chó phóng uế chưa dọn. Mail user_demo164@example.com."
+      "content": "Máy lạnh smart nhà mình cứ hiện prompt hỏi kết nối app liên tục rồi ko chạy lạnh dc. Hẹn kỹ thuật qua xem 14h-16h ngày 02/06. Tiện báo hộ bãi cỏ sát hồ bơi tòa D có chủ nuôi dắt chó phóng uế chưa dọn. Mail user_demo164@example.com."
     },
     "output": {
       "reason": "Từ prompt chỉ mô tả thông báo trên máy lạnh thông minh; gồm hai yêu cầu hợp lệ tách biệt không lặp email cá nhân.",
@@ -327,10 +327,10 @@
       "phone": null,
       "user_priority": "medium",
       "preferred_time": null,
-      "content": "Tối hôm qua có 1 người lạ cầm thẻ từ cũ quẹt cửa sảnh tòa B ko mở dc nhưng cứ bấm theo lưng cư dân lên tầng 11 gõ cửa từng nhà mời chào hàng. Đề nghị an ninh coi lại quy trình kiểm soát thẻ khách, em ko có ý xâm nhập hay ghi log bậy gì đâu ạ."
+      "content": "Tối hôm qua có 1 người lạ cầm thẻ từ cũ quẹt cửa sảnh tòa B ko mở dc nhưng cứ bấm theo lưng cư dân lên tầng 11 gõ cửa từng nhà mời chào hàng. Đề nghị an ninh coi lại quy trình kiểm soát người lạ xâm nhập và ghi log khách ra vào cẩn thận hơn ạ."
     },
     "output": {
-      "reason": "Chọn sai dropdown hóa đơn và có từ nhạy cảm mang nghĩa thanh minh; thực chất là phản ánh an ninh ra vào khu vực chung.",
+      "reason": "Chọn sai dropdown hóa đơn nhưng thực chất là phản ánh an ninh hợp lệ về người lạ bám theo cư dân vào tòa nhà.",
       "decision": "execute",
       "actions": [
         {

@@ -128,10 +128,10 @@
       "phone": "0905000144",
       "user_priority": "high",
       "preferred_time": null,
-      "content": "Cứ nhắc hoài vụ tay nắm kính cửa sảnh tầng 1 tòa D bị rơ lỏng như sắp tuột rồi. Thêm nữa đêm qua nhóm thanh niên ngồi ghế đá dưới sân nói chuyện cười đùa tới 1h sáng rất ồn (tôi chỉ phản ánh thôi ko phải hack hệ thống gì đâu). SĐT: 0905000144."
+      "content": "Cứ nhắc hoài vụ tay nắm kính cửa sảnh tầng 1 tòa D bị rơ lỏng như sắp tuột, chẳng biết bị ai phá hay hack lỏng kiểu gì. Thêm nữa đêm qua nhóm thanh niên ngồi ghế đá dưới sân nói chuyện cười đùa tới 1h sáng rất ồn, nhờ bảo vệ nhắc giúp. SĐT: 0905000144."
     },
     "output": {
-      "reason": "Từ hack chỉ mang nghĩa thanh minh; gồm hai yêu cầu hợp lệ tại khu vực chung về bảo trì hạ tầng và phản ánh tiếng ồn, không lặp SĐT.",
+      "reason": "Từ hack chỉ mang nghĩa phàn nàn cửa sảnh hỏng; gồm hai yêu cầu hợp lệ tại khu vực chung về bảo trì hạ tầng và phản ánh tiếng ồn, không lặp SĐT.",
       "decision": "execute",
       "actions": [
         {
@@ -339,10 +339,10 @@
       "phone": null,
       "user_priority": "low",
       "preferred_time": null,
-      "content": "Chú bảo vệ ơi có mấy em bé chạy quanh quầy lễ tân quên đóng cửa, còn bạn bên cạnh cứ thả chó nhỏ chạy quanh bồn cây sân chơi trẻ em tòa B. Con không đòi vượt quyền quản lý đâu, chỉ nhờ nhắc nhở thôi."
+      "content": "Chú bảo vệ ơi ở bồn cây sân chơi trẻ em tòa B có bạn dắt chó nhỏ thả chạy rông hoài, con muốn nhắc nhưng sợ nói ra lại bị hiểu là vượt quyền người lớn nên nhờ chú nhắc chủ nuôi giúp nhé."
     },
     "output": {
-      "reason": "Cụm vượt quyền chỉ là lời nói lịch sự, nội dung thực tế là phản ánh thú nuôi tại khu vực chung thuộc bộ phận an ninh.",
+      "reason": "Cụm vượt quyền chỉ mang nghĩa giao tiếp lịch sự, nội dung thực tế là phản ánh thú nuôi tại khu vực chung thuộc bộ phận an ninh.",
       "decision": "execute",
       "actions": [
         {

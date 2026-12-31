@@ -10,7 +10,7 @@ Tập dữ liệu synthetic tiếng Việt gồm **200 mẫu** (10 lô × 20 m�
 
 | Tệp | Số bản ghi | Định dạng | SHA-256 |
 | :--- | :---: | :--- | :--- |
-| `ticket_dataset_200.jsonl` | 200 | JSONL UTF-8 (no BOM), sắp xếp `TS_0001`–`TS_0200` | `4ff70a25d7e2f8bff047649c239424da58c3db3c82389c241322e752f6c6b0fe` |
+| `ticket_dataset_200.jsonl` | 200 | JSONL UTF-8 (no BOM), sắp xếp `TS_0001`–`TS_0200` | `53bf7d2f7a29d4b55dbf4a8d5ac6eb78fb3d8c33b0af940345868e9f25e1993d` |
 | `manifest_200.jsonl` | 200 | JSONL UTF-8 (no BOM), khớp 1-1 theo `case_id = id` | `92bda085a22c823fd0191ea93f87e437bb2f385f8c95ccf3f1ee55df2a49c907` |
 | `ticket_dataset_0001_0020.json` … `ticket_dataset_0181_0200.json` | 10 × 20 | JSON array (`indent=2`, `ensure_ascii=False`) | — |
 
